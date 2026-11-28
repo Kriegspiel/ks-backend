@@ -7,12 +7,14 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
 import pytest
-from bson import ObjectId
+from bson import BSON, ObjectId
+from bson.codec_options import CodecOptions
+from kriegspiel.serialization import serialize_berkeley_game
 
 from app.models.game import ClockState, CreateGameRequest
 from app.models.user import default_user_stats_payload
 from app.services import game_service as game_service_module
-from app.services.engine_adapter import SUPPORTED_RULE_VARIANTS, create_new_game, serialize_game_state
+from app.services.engine_adapter import SUPPORTED_RULE_VARIANTS, ask_any, attempt_move, create_new_game, serialize_game_state
 from app.services.game_service import (
     BOT_GAME_FLUSH_PLIES,
     BOT_GAME_IDLE_FLUSH,
@@ -876,6 +878,122 @@ async def test_get_my_active_games_reads_only_live_collection_and_excludes_compl
         ({"state": {"$ne": "completed"}, "black.user_id": "u1"}, GAME_METADATA_PROJECTION),
     ]
     assert archives.find_calls == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("variant", sorted(SUPPORTED_RULE_VARIANTS))
+async def test_compact_saves_and_existing_dense_games_resume_identically(variant, monkeypatch):
+    games = FakeGamesCollection()
+    game = active_game_doc(rule_variant=variant)
+    gid = game["game_code"]
+    monkeypatch.setattr(GameService, "utcnow", staticmethod(lambda: game["created_at"]))
+    games.docs.append(game)
+    service = GameService(games)
+    replies = []
+    engine = create_new_game(rule_variant=variant)
+    if variant in {"berkeley_any", "english", "crazykrieg"}:
+        ask_any(engine)
+        replies.append(await service.execute_ask_any(game_id=gid, user_id="u1"))
+    for user, uci in (("u1", "e2e4"), ("u2", "d7d5"), ("u1", "e4d5")):
+        attempt_move(engine, uci)
+        replies.append(await service.execute_move(game_id=gid, user_id=user, uci=uci))
+
+    # Recreate the old BSON layout from public action results and the library's
+    # original encoder, including the intermediate referee answers.
+    sparse = games.docs[0]
+    dense = deepcopy(sparse)
+    optional = (
+        "special_announcement", "capture_square", "captured_piece_announcement", "dropped_piece_announcement",
+        "en_passant_announced", "promotion_announced", "next_turn_pawn_tries", "next_turn_has_pawn_capture",
+        "next_turn_pawn_try_squares",
+    )
+    for record, old, reply in zip(sparse["moves"], dense["moves"], replies, strict=True):
+        for key in optional:
+            old[key] = reply[key]
+            if reply[key] is None:
+                assert key not in record
+            else:
+                assert record[key] == reply[key]
+        assert set(record["replay_fen"]) == {"full", "white", "black"}
+        assert record["checks"] == reply["checks"]
+
+    old_engine = serialize_berkeley_game(engine)
+    dense["engine_state"] = old_engine
+    for side in ("white_scoresheet", "black_scoresheet"):
+        for history in ("moves_own", "moves_opponent"):
+            compact_turns = sparse["engine_state"]["game_state"][side][history]
+            old_turns = old_engine["game_state"][side][history]
+            for turn, old_turn in zip(compact_turns, old_turns, strict=True):
+                for (question, answer), (old_question, old_answer) in zip(turn, old_turn, strict=True):
+                    assert question == old_question
+                    assert answer == {key: value for key, value in old_answer.items() if value is not None}
+    assert len(BSON.encode(sparse)) < len(BSON.encode(dense))
+
+    # Reload both wire encodings as MongoDB would return them.
+    resumed = []
+    for saved in (sparse, dense):
+        collection = FakeGamesCollection()
+        collection.docs.append(BSON.encode(saved).decode(codec_options=CodecOptions(tz_aware=True)))
+        resumed.append(GameService(collection))
+    current, previous = resumed
+    for user in ("u1", "u2"):
+        expected_state = await previous.get_game_state(game_id=gid, user_id=user)
+        expected_history = await previous.get_game_transcript(game_id=gid, user_id=user)
+        assert await current.get_game_state(game_id=gid, user_id=user) == expected_state
+        assert await current.get_game_transcript(game_id=gid, user_id=user) == expected_history
+    for reopened in resumed:
+        await reopened.execute_move(game_id=gid, user_id="u2", uci="g8f6")
+    assert current._games.docs[0]["moves"] == previous._games.docs[0]["moves"]
+    assert current._games.docs[0]["engine_state"] == previous._games.docs[0]["engine_state"]
+
+    for saved in (sparse, dense):
+        saved.update(state="completed", turn=None, result={"winner": "white", "reason": "resignation"})
+    archive = FakeGamesCollection()
+    archive.docs.append(sparse)
+    old_archive = FakeGamesCollection()
+    old_archive.docs.append(dense)
+    reviews = GameService(FakeGamesCollection(), archive)
+    old_reviews = GameService(FakeGamesCollection(), old_archive)
+    for user in ("u1", "u2"):
+        expected_review = await old_reviews.get_game_review(game_id=gid, user_id=user)
+        assert await reviews.get_game_review(game_id=gid, user_id=user) == expected_review
+
+
+def test_loading_dense_records_compacts_only_the_cache_copy():
+    service = GameService(FakeGamesCollection())
+    game = active_game_doc()
+    game["moves"] = ["legacy entry", {"capture_square": None, "uci": None, "checks": [], "unknown": None}]
+    engine = create_new_game(any_rule=True)
+    ask_any(engine)
+    game["engine_state"] = serialize_berkeley_game(engine)
+    entry = service._cache_entry_locked(game, persisted=True)
+    assert entry.game["moves"] == ["legacy entry", {"uci": None, "checks": [], "unknown": None}]
+    assert not entry.dirty and "capture_square" in game["moves"][1]
+    for row, expected in ((entry.game, False), (game, True)):
+        question, answer = row["engine_state"]["game_state"]["white_scoresheet"]["moves_own"][0][0]
+        assert question["chess_move"] is None
+        assert ("capture_at_square" in answer) == expected
+
+
+@pytest.mark.asyncio
+async def test_background_flush_passes_one_detached_snapshot_to_the_database(monkeypatch):
+    game = active_game_doc(white_role="bot", black_role="bot")
+    entry = CachedGameEntry(game=game, dirty=True)
+    collection = FakeGamesCollection()
+    service = GameService(collection)
+
+    async def replace(query, snapshot, *, upsert):
+        assert not entry.lock.locked()
+        assert snapshot is not game and snapshot["moves"] is not game["moves"]
+        game["moves"].append({"ply": 1})
+        entry.version += 1
+        assert snapshot["moves"] == []
+
+    monkeypatch.setattr(collection, "replace_one", replace, raising=False)
+    with patch.object(game_service_module, "deepcopy", wraps=deepcopy) as copy_game:
+        await service._flush_entry(entry, reason="test")
+    copy_game.assert_called_once_with(game)
+    assert entry.dirty and entry.game is game
 
 
 @pytest.mark.asyncio

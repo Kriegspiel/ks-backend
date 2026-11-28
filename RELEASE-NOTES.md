@@ -1,5 +1,10 @@
 # Release Notes
 
+## 1.6.13
+
+- Game saves omit unused referee announcement fields from move history and
+  both players’ scoresheets. Background saves now copy the game once.
+
 ## 1.6.12
 
 - In games with a human player, the server saves each public move or referee

@@ -49,6 +49,7 @@ from app.services.game_usage_stats import (
 from app.services.engine_adapter import (
     ask_any,
     attempt_move,
+    compact_stored_scoresheets,
     create_new_game,
     deserialize_game_state,
     extract_stored_scoresheets,
@@ -91,6 +92,17 @@ TIMEOUT_SWEEP_INTERVAL = timedelta(minutes=25)
 WAITING_GAME_SWEEP_INTERVAL = timedelta(seconds=5)
 STATS_RECORDING_STALE_AFTER = timedelta(minutes=5)
 NONSENSE_HISTORY_ANNOUNCEMENTS = frozenset({"IMPOSSIBLE_TO_ASK", "INVALID_UCI", "NONSENSE"})
+OPTIONAL_MOVE_ANNOUNCEMENTS = (
+    "special_announcement",
+    "capture_square",
+    "captured_piece_announcement",
+    "dropped_piece_announcement",
+    "en_passant_announced",
+    "promotion_announced",
+    "next_turn_pawn_tries",
+    "next_turn_has_pawn_capture",
+    "next_turn_pawn_try_squares",
+)
 GAME_METADATA_PROJECTION = {
     "_id": 1,
     "game_code": 1,
@@ -563,8 +575,8 @@ class GameService:
         if persisted_snapshot is not None:
             _log_debug("game_flushed", game_id=str(persisted_snapshot.get("_id")), reason=reason)
 
-    async def _persist_game_document(self, game: dict[str, Any]) -> bool:
-        document = self._persistable_game(game)
+    async def _persist_game_document(self, document: dict[str, Any]) -> bool:
+        """Write the detached snapshot taken by the background flusher under the game lock."""
         if document.get("state") == "active" and self._is_human_involved_game(document):
             # Private tries and other background work may finish after a newer
             # public move or after archival. Neither may be overwritten.
@@ -879,8 +891,18 @@ class GameService:
     def _cache_entry_locked(self, game: dict[str, Any], *, persisted: bool) -> CachedGameEntry:
         entry = self._cache.get(game["_id"])
         if entry is None:
+            game = deepcopy(game)
+            # Older records stored explicit nulls. Compact this owned copy once
+            # so the next save also uses sparse records for moves already played.
+            for move in game.get("moves", []):
+                if not isinstance(move, dict):
+                    continue
+                for key in OPTIONAL_MOVE_ANNOUNCEMENTS:
+                    if key in move and move[key] is None:
+                        del move[key]
+            compact_stored_scoresheets(game.get("engine_state"))
             entry = CachedGameEntry(
-                game=deepcopy(game),
+                game=game,
                 dirty=not persisted,
                 version=0 if persisted else 1,
                 last_activity_at=self.utcnow(),
@@ -2698,6 +2720,23 @@ class GameService:
 
         return await self._project_game_state_response(game=game, entry=entry, viewer_color=color, now=now)
 
+    @classmethod
+    def _stored_move(
+        cls, *, ply: int, color: PlayerColor, uci: str | None, outcome: dict[str, Any], now: datetime
+    ) -> dict[str, Any]:
+        return {
+            "ply": ply,
+            "color": color,
+            "question_type": "ASK_ANY" if uci is None else "COMMON",
+            "uci": uci,
+            "announcement": outcome["announcement"],
+            "checks": outcome.get("checks", []),
+            "move_done": outcome["move_done"],
+            "timestamp": now,
+            "replay_fen": cls._outcome_replay_fen(outcome),
+            **{key: outcome[key] for key in OPTIONAL_MOVE_ANNOUNCEMENTS if outcome.get(key) is not None},
+        }
+
     async def _record_player_action_locked(
         self,
         entry: CachedGameEntry,
@@ -2707,6 +2746,8 @@ class GameService:
         game_over: bool,
         private_to: PlayerColor | None = None,
     ) -> None:
+        # Both action paths supply a freshly serialized, owned engine state.
+        compact_stored_scoresheets(game["engine_state"])
         human = self._is_human_involved_game(game)
         public_checkpoint = human and private_to is None
         if public_checkpoint:
@@ -2763,26 +2804,6 @@ class GameService:
             # Lock-free readers (including lobby and SSE reconnects) may still
             # hold the preceding document while the candidate is being saved.
             game = dict(game)
-            move_record = {
-                "ply": len(game.get("moves", [])) + 1,
-                "color": color,
-                "question_type": "COMMON",
-                "uci": uci,
-                "announcement": outcome["announcement"],
-                "special_announcement": outcome["special_announcement"],
-                "checks": outcome.get("checks", []),
-                "capture_square": outcome["capture_square"],
-                "captured_piece_announcement": outcome.get("captured_piece_announcement"),
-                "dropped_piece_announcement": outcome.get("dropped_piece_announcement"),
-                "en_passant_announced": outcome.get("en_passant_announced"),
-                "promotion_announced": outcome.get("promotion_announced"),
-                "next_turn_pawn_tries": outcome.get("next_turn_pawn_tries"),
-                "next_turn_has_pawn_capture": outcome.get("next_turn_has_pawn_capture"),
-                "next_turn_pawn_try_squares": outcome.get("next_turn_pawn_try_squares"),
-                "move_done": outcome["move_done"],
-                "timestamp": now,
-                "replay_fen": self._outcome_replay_fen(outcome),
-            }
 
             rule_variant = game.get("rule_variant", "berkeley_any")
             private_to = None
@@ -2803,7 +2824,9 @@ class GameService:
             game["engine_state"] = serialize_game_state(engine)
             game["turn"] = outcome["turn"]
             if self._should_store_public_history_entry(rule_variant=rule_variant, source=outcome):
-                game["moves"] = [*game.get("moves", []), move_record]
+                moves = game.get("moves", [])
+                record = self._stored_move(ply=len(moves) + 1, color=color, uci=uci, outcome=outcome, now=now)
+                game["moves"] = [*moves, record]
             if outcome["move_done"]:
                 game["move_number"] = int(game.get("move_number", 1)) + 1
             if outcome["game_over"]:
@@ -2883,26 +2906,6 @@ class GameService:
 
             outcome = ask_any(engine)
             game = dict(game)
-            move_record = {
-                "ply": len(game.get("moves", [])) + 1,
-                "color": color,
-                "question_type": "ASK_ANY",
-                "uci": None,
-                "announcement": outcome["announcement"],
-                "special_announcement": outcome["special_announcement"],
-                "checks": outcome.get("checks", []),
-                "capture_square": outcome["capture_square"],
-                "captured_piece_announcement": outcome.get("captured_piece_announcement"),
-                "dropped_piece_announcement": outcome.get("dropped_piece_announcement"),
-                "en_passant_announced": outcome.get("en_passant_announced"),
-                "promotion_announced": outcome.get("promotion_announced"),
-                "next_turn_pawn_tries": outcome.get("next_turn_pawn_tries"),
-                "next_turn_has_pawn_capture": outcome.get("next_turn_has_pawn_capture"),
-                "next_turn_pawn_try_squares": outcome.get("next_turn_pawn_try_squares"),
-                "move_done": outcome["move_done"],
-                "timestamp": now,
-                "replay_fen": self._outcome_replay_fen(outcome),
-            }
 
             advanced_time_control = self._clock.deduct_and_increment(
                 time_control=time_control,
@@ -2918,7 +2921,9 @@ class GameService:
             game["time_control"] = advanced_time_control
             game["updated_at"] = now
             if self._should_store_public_history_entry(rule_variant=game.get("rule_variant", "berkeley_any"), source=outcome):
-                game["moves"] = [*game.get("moves", []), move_record]
+                moves = game.get("moves", [])
+                record = self._stored_move(ply=len(moves) + 1, color=color, uci=None, outcome=outcome, now=now)
+                game["moves"] = [*moves, record]
             if timeout is not None:
                 self._apply_timeout_to_game(game=game, timeout=timeout, now=now)
 
