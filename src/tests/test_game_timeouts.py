@@ -115,12 +115,7 @@ async def test_move_rejected_if_timeout_already_elapsed() -> None:
         await service.execute_move(game_id=str(game_id), user_id="u1", uci="e2e4")
 
     assert exc.value.code == "GAME_NOT_ACTIVE"
-    entry = await service._get_cached_entry(game_id)
-    assert entry is not None
-    assert entry.game["state"] == "completed"
-    assert entry.game["result"] == {"winner": "black", "reason": "timeout"}
-
-    await service._flush_entry(entry, reason="test")
+    assert await service._get_cached_entry(game_id) is None
     assert games.docs[0]["state"] == "completed"
     assert games.docs[0]["result"] == {"winner": "black", "reason": "timeout"}
 

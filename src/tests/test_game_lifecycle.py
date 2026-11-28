@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from datetime import UTC, datetime
 from unittest.mock import AsyncMock
+from uuid import uuid4
 
 import pytest
 from bson import ObjectId
@@ -286,7 +287,7 @@ async def test_lifecycle_service_race_and_invalid_id_paths() -> None:
     await service.join_game(user_id="u2", username="joiner", game_code=created.game_code)
 
     games.find_one_and_update = none_update  # type: ignore[method-assign]
-    with pytest.raises(GameValidationError):
+    with pytest.raises(GameConflictError, match="Game changed"):
         await service.resign_game(game_id=created.game_id, user_id="u2")
 
 
@@ -317,3 +318,30 @@ def test_lifecycle_router_error_envelope_matrix() -> None:
         assert client.get("/api/game/507f1f77bcf86cd799439011").status_code == 403
         assert client.post("/api/game/507f1f77bcf86cd799439011/resign").status_code == 400
         assert client.delete("/api/game/507f1f77bcf86cd799439011").status_code == 409
+
+def test_participant_routes_recover_the_original_move_question_and_resignation():
+    from tests.test_game_recovery import runtime
+    from tests.test_game_service import FakeGamesCollection as StoredGames, active_game_doc
+
+    games, archives = StoredGames(), StoredGames()
+    doc = active_game_doc()
+    games.docs.append(doc)
+    base = f"/api/game/{doc['game_code']}"
+    app = create_app(Settings(ENVIRONMENT="testing"))
+    app.dependency_overrides[get_current_user] = lambda: _user("u1", "white")
+    # Every request gets a newly constructed service on the same persistent store.
+    app.dependency_overrides[get_game_service] = lambda: runtime(games, archives)
+    with TestClient(app) as client:
+        original = []
+        for command, body in (("ask-any", None), ("move", {"uci": "e2e4"}), ("resign", None)):
+            headers = {"Idempotency-Key": str(uuid4())}
+            result = client.post(f"{base}/{command}", headers=headers, json=body)
+            assert result.status_code == 200
+            original.append((command, body, headers, result.json()))
+        for command, body, headers, expected in original:
+            repeated = client.post(f"{base}/{command}", headers=headers, json=body)
+            assert repeated.status_code == 200 and repeated.json() == expected
+        conflict = client.post(f"{base}/move", headers=original[1][2], json={"uci": "d2d4"})
+        assert conflict.status_code == 409 and conflict.json()["error"]["code"] == "ACTION_ID_REUSED"
+        assert client.post(f"{base}/resign", headers={"Idempotency-Key": "invalid"}).status_code == 422
+        assert len(archives.docs[0]["action_receipts"]) == 3

@@ -62,12 +62,16 @@ def service_for(db, cls=GameService):
     return cls(db.games, users_collection=db.users, archives_collection=db.game_archives, mongo_client=db.client)
 
 
-def play_move_then_lose_process(uri: str, database: str, game_id: str) -> None:
+def play_move_then_lose_process(uri: str, database: str, game_id: str, key: str) -> None:
     async def play():
         client = AsyncIOMotorClient(uri)
-        response = await service_for(client[database]).execute_move(game_id=game_id, user_id="white", uci="e2e4")
-        assert response["move_done"]
-        os.kill(os.getpid(), signal.SIGKILL)
+        server = service_for(client[database])
+
+        async def lose_reply(*args, **kwargs):
+            os.kill(os.getpid(), signal.SIGKILL)
+
+        server._publish_game_event = lose_reply
+        await server.execute_move(game_id=game_id, user_id="white", uci="e2e4", action_id=key)
 
     asyncio.run(play())
 
@@ -83,15 +87,16 @@ async def test_journaled_question_and_move_survive_a_cold_read_and_reject_older_
     await game.join_game(user_id="black", username="black", game_code=created.game_code)
     gid = created.game_id
     first = await stats_db.games.find_one({"_id": ObjectId(gid)})
-    assert "play_checkpoint" not in first
+    assert isinstance(first["play_checkpoint"], ObjectId)
     await game.execute_ask_any(game_id=gid, user_id="white")
     question = await stats_db.games.find_one({"_id": first["_id"]})
     assert question["move_number"] == first["move_number"] == 1
     assert isinstance(question["play_checkpoint"], ObjectId)
     assert not await game._persist_game_document(first)
     assert len((await service_for(stats_db).get_game_transcript(game_id=gid, user_id="white")).moves) == 1
+    key = str(uuid4())
     worker = multiprocessing.get_context("spawn").Process(
-        target=play_move_then_lose_process, args=(os.environ["KRIEGSPIEL_TEST_MONGO_URI"], stats_db.name, gid)
+        target=play_move_then_lose_process, args=(os.environ["KRIEGSPIEL_TEST_MONGO_URI"], stats_db.name, gid, key)
     )
     worker.start()
     try:
@@ -106,6 +111,9 @@ async def test_journaled_question_and_move_survive_a_cold_read_and_reject_older_
     assert question["play_checkpoint"] != moved["play_checkpoint"]
     assert not await game._persist_game_document(question)
     recovered = service_for(stats_db)
+    reply = await recovered.execute_move(game_id=gid, user_id="white", uci="e2e4", action_id=key)
+    assert reply == moved["action_receipts"][f"white:{key}"]["reply"]
+    assert reply["move_done"] and reply["turn"] == "black"
     metadata = await recovered.get_game(game_id=gid)
     assert (metadata.move_number, metadata.turn) == (2, "black")
     assert (await recovered.get_my_active_games(user_id="black")) == [metadata]
@@ -292,3 +300,38 @@ async def test_reconciliation_dry_run_backup_apply_and_verification(stats_db, tm
     assert normalize_user_stats_payload(user["stats"])["games_played"] == 1
     repeated = await reconcile_database(db)
     assert repeated["changed_users"] == repeated["changed_archives"] == 0
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize("black_pawn", ["e7e5", "e7e6"])
+async def test_wild16_full_wire_view_survives_bson_roundtrip(stats_db, black_pawn):
+    from tests.test_game_recovery import NOW, observe
+
+    def server():
+        service = service_for(stats_db)
+        service.utcnow = lambda: NOW
+        return service
+
+    warm = server()
+    created = await warm.create_game(
+        user_id="white", username="white", request=CreateGameRequest(rule_variant="wild16", play_as="white")
+    )
+    gid = created.game_code
+    await warm.join_game(user_id="black", username="black", game_code=gid)
+    history = [("white", "a2a4"), ("black", "a7a5"), ("white", "e2e4"), ("black", black_pawn), ("white", "g1f3")]
+    if black_pawn == "e7e5":
+        history.append(("black", "e5e4"))
+    history.extend([("black", "g8f6"), ("white", "a4a5")])
+    for who, uci in history:
+        key = dict(game_id=gid, user_id=who, uci=uci, action_id=str(uuid4()))
+        reply = await warm.execute_move(**key)
+    assert not reply["move_done"]
+    cold = server()
+    assert await cold.execute_move(**key) == reply
+    for who in ("white", "black"):
+        live = await observe(warm, gid, who)
+        assert live == await observe(cold, gid, who)
+        assert live[0]["move_number"] == 7
+        assert (await warm.subscribe_game_events(game_id=gid, user_id=who)).queue.get_nowait() == (
+            await cold.subscribe_game_events(game_id=gid, user_id=who)
+        ).queue.get_nowait()
