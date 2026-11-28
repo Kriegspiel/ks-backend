@@ -27,6 +27,7 @@ from app.services.engine_adapter import (
     _serialize_scoresheet_turn,
     ask_any,
     attempt_move,
+    compact_stored_scoresheets,
     create_new_game,
     deserialize_game_state,
     extract_stored_scoresheets,
@@ -146,6 +147,37 @@ def test_english_failed_required_pawn_try_does_not_reenable_ask_any() -> None:
 
     assert repeat["announcement"] == "IMPOSSIBLE_TO_ASK"
     assert repeat["has_any"] is False
+
+
+def test_compact_scoresheets_preserve_square_zero_and_optional_answers() -> None:
+    game = create_new_game(rule_variant="rand")
+    for uci in ("h2h4", "a7a5", "h4h5", "a5a4", "h5h6", "a4a3", "h6g7", "a3b2", "g7h8q", "b2a1q"):
+        assert attempt_move(game, uci)["move_done"]
+    state = serialize_game_state(game)
+    compact_stored_scoresheets(state)
+    for side, history in (("black", "moves_own"), ("white", "moves_opponent")):
+        _, answer = state["game_state"][side + "_scoresheet"][history][-1][-1]
+        assert answer["capture_at_square"] == chess.A1 == 0
+        assert answer["promotion_announced"] is True
+        assert "check_2" not in answer
+    assert serialize_game_state(deserialize_game_state(state)) == serialize_game_state(game)
+
+
+def test_compacting_a_partial_scoresheet_only_touches_recognized_optional_fields() -> None:
+    question = {"question_type": "ASK_ANY", "chess_move": None}
+    answer = {
+        "main_announcement": "NO_ANY", "special_announcement": "NONE", "capture_at_square": None,
+        "next_turn_has_pawn_capture": False, "next_turn_pawn_try_squares": [], "unknown": None,
+    }
+    turns = [None, [None, [question], [question, answer]]]
+    state = {"schema_version": CANONICAL_ENGINE_STATE_SCHEMA_VERSION, "game_state": {"white_scoresheet": {"moves_own": turns}}}
+    compact_stored_scoresheets(state)
+    assert turns == [None, [None, [question], [question, answer]]]
+    assert question["chess_move"] is None
+    assert answer == {
+        "main_announcement": "NO_ANY", "special_announcement": "NONE", "next_turn_has_pawn_capture": False,
+        "next_turn_pawn_try_squares": [], "unknown": None,
+    }
 
 
 def test_serialize_deserialize_round_trip_preserves_state() -> None:

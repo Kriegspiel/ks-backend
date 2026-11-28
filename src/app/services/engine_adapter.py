@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from collections.abc import Iterator
 from typing import Any, Literal
 
 import chess
@@ -33,6 +34,19 @@ from kriegspiel.wild16 import Wild16Game
 PlayerColor = Literal["white", "black"]
 RuleVariant = Literal["berkeley", "berkeley_any", "cincinnati", "wild16", "rand", "english", "crazykrieg"]
 SUPPORTED_RULE_VARIANTS = frozenset({"berkeley", "berkeley_any", "cincinnati", "wild16", "rand", "english", "crazykrieg"})
+
+_OPTIONAL_SCORESHEET_ANNOUNCEMENTS = (
+    "capture_at_square",
+    "captured_piece_announcement",
+    "dropped_piece_announcement",
+    "en_passant_announced",
+    "promotion_announced",
+    "next_turn_pawn_tries",
+    "next_turn_has_pawn_capture",
+    "next_turn_pawn_try_squares",
+    "check_1",
+    "check_2",
+)
 
 PREVIOUS_CANONICAL_ENGINE_STATE_SCHEMA_VERSION = 3
 INTERMEDIATE_CANONICAL_ENGINE_STATE_SCHEMA_VERSION = 4
@@ -183,6 +197,34 @@ def deserialize_scoresheet(payload: dict[str, Any] | None, *, fallback_color: Pl
 
 def serialize_game_state(game: KriegspielGame) -> dict[str, Any]:
     return serialize_berkeley_game(game)
+
+
+def _canonical_scoresheet_answers(turns: Any) -> Iterator[dict[str, Any]]:
+    # Reading metadata can load an old or incomplete document without asking
+    # the engine to interpret it. Touch only recognized question/answer pairs.
+    if not isinstance(turns, list):
+        return
+    for turn in turns:
+        if not isinstance(turn, list):
+            continue
+        for pair in turn:
+            match pair:
+                case [_, dict() as answer]:
+                    yield answer
+
+
+def compact_stored_scoresheets(payload: dict[str, Any] | None) -> None:
+    """Remove optional nulls in an owned canonical snapshot, preserving question coordinates."""
+    if not is_supported_canonical_engine_state(payload):
+        return
+    for name in ("white_scoresheet", "black_scoresheet"):
+        sheet = payload["game_state"].get(name)
+        if isinstance(sheet, dict):
+            for history in ("moves_own", "moves_opponent"):
+                for answer in _canonical_scoresheet_answers(sheet.get(history)):
+                    for key in _OPTIONAL_SCORESHEET_ANNOUNCEMENTS:
+                        if key in answer and answer[key] is None:
+                            del answer[key]
 
 
 def deserialize_game_state(payload: dict[str, Any]) -> KriegspielGame:
