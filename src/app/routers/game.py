@@ -2,8 +2,9 @@ from __future__ import annotations
 
 import asyncio
 import json
-from typing import Any
-from fastapi import APIRouter, Depends, Query, Request, Response, status
+from typing import Annotated, Any
+from uuid import UUID
+from fastapi import APIRouter, Depends, Header, Query, Request, Response, status
 from fastapi.responses import JSONResponse, StreamingResponse
 from app.db import get_db
 from app.dependencies import get_current_user
@@ -38,6 +39,7 @@ from app.services.game_service import (
 )
 
 router = APIRouter(prefix="/game", tags=["game"])
+ActionId = Annotated[UUID | None, Header(alias="Idempotency-Key", description="Reuse this UUID when retrying the same game action.")]
 MY_GAMES_DEFAULT_LIMIT = 20
 MY_GAMES_MAX_LIMIT = 100
 
@@ -132,9 +134,10 @@ async def move_game(
     payload: MoveRequest,
     user: UserModel = Depends(get_current_user),
     game_service: GameService = Depends(get_game_service),
+    action_id: ActionId = None,
 ) -> Any:
     try:
-        return await game_service.execute_move(game_id=game_id, user_id=user.id, uci=payload.uci)
+        return await game_service.execute_move(game_id=game_id, user_id=user.id, uci=payload.uci, action_id=str(action_id) if action_id else None)
     except GameServiceError as exc:
         return _map_game_error(exc)
 
@@ -159,10 +162,11 @@ async def get_game_public_status(game_id: str, game_service: GameService = Depen
 
 @router.post("/{game_id}/ask-any", response_model=AskAnyResponse)
 async def ask_any_game(
-    game_id: str, user: UserModel = Depends(get_current_user), game_service: GameService = Depends(get_game_service)
+    game_id: str, user: UserModel = Depends(get_current_user), game_service: GameService = Depends(get_game_service),
+    action_id: ActionId = None,
 ) -> Any:
     try:
-        return await game_service.execute_ask_any(game_id=game_id, user_id=user.id)
+        return await game_service.execute_ask_any(game_id=game_id, user_id=user.id, action_id=str(action_id) if action_id else None)
     except GameServiceError as exc:
         return _map_game_error(exc)
 
@@ -313,10 +317,11 @@ async def get_game(
 
 @router.post("/{game_id}/resign")
 async def resign_game(
-    game_id: str, user: UserModel = Depends(get_current_user), game_service: GameService = Depends(get_game_service)
+    game_id: str, user: UserModel = Depends(get_current_user), game_service: GameService = Depends(get_game_service),
+    action_id: ActionId = None,
 ) -> Any:
     try:
-        return await game_service.resign_game(game_id=game_id, user_id=user.id)
+        return await game_service.resign_game(game_id=game_id, user_id=user.id, action_id=str(action_id) if action_id else None)
     except GameServiceError as exc:
         return _map_game_error(exc)
 

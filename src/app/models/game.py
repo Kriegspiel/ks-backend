@@ -60,6 +60,8 @@ class GameDocument(BaseModel):
     @classmethod
     def from_mongo(cls, doc: dict[str, Any]) -> "GameDocument":
         payload = dict(doc)
+        payload.pop("play_checkpoint", None)
+        payload.pop("action_receipts", None)
         if "_id" in payload:
             payload["_id"] = str(payload["_id"])
         return cls.model_validate(payload)

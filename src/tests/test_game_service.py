@@ -988,6 +988,7 @@ async def test_background_flush_passes_one_detached_snapshot_to_the_database(mon
         game["moves"].append({"ply": 1})
         entry.version += 1
         assert snapshot["moves"] == []
+        return SimpleNamespace(matched_count=1)
 
     monkeypatch.setattr(collection, "replace_one", replace, raising=False)
     with patch.object(game_service_module, "deepcopy", wraps=deepcopy) as copy_game:
@@ -1080,7 +1081,8 @@ async def test_delayed_private_save_cannot_roll_back_or_resurrect_a_game(ends_ga
     monkeypatch.setattr(service, "_persist_game_document", delayed_private)
     private = await service.execute_move(game_id=gid, user_id=mover, uci="a7a4" if ends_game else "e2e5")
     assert private["announcement"] == "ILLEGAL_MOVE" and not private["move_done"]
-    pending = service._cache[game["_id"]].flush_task
+    # A maintenance write may already have sampled this committed private revision.
+    pending = asyncio.create_task(service._persist_game_document(deepcopy(games.docs[0])))
     try:
         await asyncio.wait_for(started.wait(), 2)
         assert sub.queue.empty()
@@ -1685,7 +1687,7 @@ async def test_resign_requires_active_participant_and_completes_game_and_race() 
 
     result = await service.resign_game(game_id=str(game["_id"]), user_id="u1")
     assert result["result"] == {"winner": "black", "reason": "resignation"}
-    assert games.docs[0]["state"] == "active"
+    assert games.docs[0]["state"] == "completed"
     await service.flush_all()
     assert games.docs[0]["state"] == "completed"
 
@@ -3306,35 +3308,21 @@ async def test_bot_flush_with_update_only_storage_and_info_only_logger(monkeypat
     monkeypatch.setattr(game_service_module, "logger", SimpleNamespace(info=lambda *args, **kwargs: None))
     await service.flush_all()
     assert not entry.dirty
-    assert update.await_args.args[0] == {"_id": game["_id"]}
+    assert update.await_args.args[0] == {"_id": game["_id"], "state": "active", "play_checkpoint": None}
     assert update.await_args.args[1]["$set"]["engine_state"] == game["engine_state"]
 
 
 @pytest.mark.asyncio
-async def test_persist_game_document_and_terminal_entry_cover_fallback_collections() -> None:
-    class ListFallbackGames:
-        def __init__(self) -> None:
-            self.docs: list[dict] = []
-
-    games = ListFallbackGames()
-    service = GameService(games)
+async def test_background_snapshot_cannot_recreate_or_overwrite_a_newer_game() -> None:
     gid = ObjectId()
-    await service._persist_game_document({"_id": gid, "state": "active", "moves": []})
-    assert games.docs[0]["_id"] == gid
-
-    entry = CachedGameEntry(
-        game={"_id": gid, "state": "active", "moves": [], "white": {"role": "bot"}, "black": {"role": "bot"}},
-        dirty=True,
-        version=1,
-    )
-    persisted = await service._persist_terminal_entry(entry, expected_previous_state="active")
-    assert persisted["state"] == "active"
-
-    waiting_id = ObjectId()
-    games.docs.append({"_id": waiting_id, "state": "waiting", "moves": []})
-    bad_entry = CachedGameEntry(game={"_id": waiting_id, "state": "active", "moves": []}, dirty=True, version=1)
-    with pytest.raises(GameValidationError):
-        await service._persist_terminal_entry(bad_entry, expected_previous_state="active")
+    current = {"_id": gid, "state": "active", "play_checkpoint": ObjectId()}
+    games = SimpleNamespace(docs=[])
+    service = GameService(games)
+    assert not await service._persist_game_document(current)
+    games.docs.append(current)
+    assert not await service._persist_game_document({**current, "play_checkpoint": None})
+    assert await service._persist_game_document({**current, "moves": []})
+    assert games.docs == [{**current, "moves": []}]
 
 
 def test_matches_query_comparison_operators_cover_all_supported_ranges() -> None:
@@ -3517,18 +3505,8 @@ async def test_small_helper_branches_cover_collection_and_cache_fallbacks() -> N
     replace_service = GameService(replace_games)
     gid = ObjectId()
     await replace_service._persist_game_document({"_id": gid, "state": "active", "moves": []})
-    assert replace_games.calls[0][0] == {"_id": gid}
-    assert replace_games.calls[0][2] is True
-
-    entry = CachedGameEntry(game={"_id": gid, "state": "active", "moves": []}, dirty=True, version=1)
-    persisted = await replace_service._persist_terminal_entry(entry, expected_previous_state="active")
-    assert persisted["_id"] == gid
-
-    with pytest.raises(GameValidationError):
-        await GameService(ReplaceOnlyGames(matched_count=0))._persist_terminal_entry(
-            CachedGameEntry(game={"_id": gid, "state": "active", "moves": []}, dirty=True, version=1),
-            expected_previous_state="active",
-        )
+    assert replace_games.calls[0][0] == {"_id": gid, "state": "active", "play_checkpoint": None}
+    assert replace_games.calls[0][2] is False
 
     archive_doc = {"_id": gid, "state": "completed"}
     replace_archives = ReplaceOnlyArchives()
@@ -4063,8 +4041,8 @@ async def test_additional_game_service_branch_edges(monkeypatch: pytest.MonkeyPa
 
     persist_id = ObjectId()
     persist_docs = DocsOnly([{"_id": ObjectId(), "state": "active"}])
-    await GameService(persist_docs)._persist_game_document({"_id": persist_id, "state": "active"})
-    assert persist_docs.docs[-1]["_id"] == persist_id
+    assert not await GameService(persist_docs)._persist_game_document({"_id": persist_id, "state": "active"})
+    assert all(doc["_id"] != persist_id for doc in persist_docs.docs)
 
     flush_race_service = GameService(FakeGamesCollection(), archives_collection=FakeGamesCollection())
     flush_race_entry = CachedGameEntry(
@@ -4092,44 +4070,6 @@ async def test_additional_game_service_branch_edges(monkeypatch: pytest.MonkeyPa
     await flush_race_service._flush_entry(flush_race_entry, reason="race")
     assert flush_race_entry.dirty is True
     assert flush_race_entry.game["state"] == "completed"
-
-    with pytest.raises(GameValidationError):
-        await GameService(SimpleNamespace(docs=()))._persist_terminal_entry(
-            CachedGameEntry(game={"_id": ObjectId(), "state": "active"}, dirty=True, version=1),
-            expected_previous_state="active",
-        )
-    with pytest.raises(GameValidationError):
-        await GameService(DocsOnly([]))._persist_terminal_entry(
-            CachedGameEntry(game={"_id": ObjectId(), "state": "active"}, dirty=True, version=1),
-            expected_previous_state="active",
-        )
-
-    terminal_race_id = ObjectId()
-    terminal_race_docs = DocsOnly([{"_id": terminal_race_id, "state": "active", "moves": []}])
-    terminal_race_service = GameService(terminal_race_docs)
-    terminal_race_entry = CachedGameEntry(
-        game={
-            "_id": terminal_race_id,
-            "state": "completed",
-            "moves": [],
-            "white": {"role": "bot"},
-            "black": {"role": "bot"},
-        },
-        dirty=True,
-        version=1,
-    )
-
-    async def finalize_with_version_race(game: dict) -> dict:
-        terminal_race_entry.version += 1
-        return game
-
-    monkeypatch.setattr(terminal_race_service, "_finalize_completed_game", finalize_with_version_race)
-    terminal_race_persisted = await terminal_race_service._persist_terminal_entry(
-        terminal_race_entry,
-        expected_previous_state="active",
-    )
-    assert terminal_race_persisted["state"] == "completed"
-    assert terminal_race_entry.dirty is True
 
     class FindOneOnly:
         async def find_one(self, query: dict):  # noqa: ARG002

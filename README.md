@@ -25,3 +25,7 @@ docker build -f src/app/Dockerfile -t ks-backend:local .
 ```
 
 The image uses CPython 3.15.2. Supply `MONGO_URI` and runtime secrets through the deployment environment. Root `.env` files are excluded from the build context.
+
+### Retrying a game action
+
+Send an `Idempotency-Key` header containing a UUID on a move, pawn question or resignation. Persist the UUID and command before sending them. If the reply is lost, retry the same request as the same participant. The server returns the originally committed reply, including its clock reading, even after the opponent plays or the game is archived. Reusing the UUID for a different command in that game returns HTTP 409 with code `ACTION_ID_REUSED`. Clients that omit the header can still play. Automatic retries require the header.

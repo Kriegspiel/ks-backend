@@ -1,5 +1,9 @@
 # Release Notes
 
+## 1.6.14
+
+- Regular games journal player-visible changes, including private rejected tries, before publication. Move, pawn-question and resignation requests accept an optional Idempotency-Key UUID and replay their saved reply across restarts.
+
 ## 1.6.13
 
 - Game saves omit unused referee announcement fields from move history and

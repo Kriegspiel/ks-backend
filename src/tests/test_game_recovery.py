@@ -1,0 +1,273 @@
+"""Normal participant API operations against independent instances of GameService."""
+import asyncio
+from copy import deepcopy
+from datetime import UTC, datetime, timedelta
+from uuid import uuid4
+
+import pytest
+from app.services.game_service import GameConflictError, GameForbiddenError, GameService, GameValidationError
+from tests.test_game_service import FakeGamesCollection, active_game_doc
+
+
+NOW = datetime(2026, 11, 1, 12, 30, 0, 123000, tzinfo=UTC)
+VARIANTS = ["berkeley", "berkeley_any", "cincinnati", "wild16", "rand", "english", "crazykrieg"]
+
+
+def runtime(games, archives=None):
+    service = GameService(games, archives)
+    service.utcnow = lambda: NOW
+    return service
+
+
+async def observe(service, gid, user):
+    state = await service.get_game_state(game_id=gid, user_id=user)
+    return (state.model_dump(mode="json"), (await service.get_game(game_id=gid)).model_dump(mode="json"),
+            (await service.get_game_transcript(game_id=gid, user_id=user)).model_dump(mode="json"))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("variant", VARIANTS)
+async def test_lost_move_reply_replays_after_opponent_plays_and_multiple_restarts(variant):
+    games = FakeGamesCollection()
+    doc = active_game_doc(rule_variant=variant)
+    games.docs.append(doc)
+    gid = doc["game_code"]
+    action = dict(game_id=gid, user_id="u1", uci="e2e4", action_id=str(uuid4()))
+    server = runtime(games)
+    # The write completes, then the process disappears before a reply is delivered.
+    async def stop_before_delivery(*args, **kwargs):
+        raise ConnectionError("lost reply")
+    server._publish_game_event = stop_before_delivery
+    with pytest.raises(ConnectionError):
+        await server.execute_move(**action)
+    revision = doc["play_checkpoint"]
+    replay = runtime(games)
+    expected = await replay.execute_move(**action)
+    assert expected["move_done"] and expected["turn"] == "black"
+    assert doc["play_checkpoint"] == revision and len(doc["moves"]) == 1
+    # IDs are private to the authenticated player. The other seat can use the same UUID.
+    await replay.execute_move(**{**action, "user_id": "u2", "uci": "e7e5"})
+    stored = deepcopy(doc)
+    resumed = runtime(games)
+    resumed.utcnow = lambda: NOW + timedelta(seconds=5)
+    event = await resumed.subscribe_game_events(game_id=gid, user_id="u1")
+    event.queue.get_nowait()
+    assert await resumed.execute_move(**action) == expected
+    assert doc == stored and event.queue.empty()
+    for user in ("u1", "u2"):
+        assert await observe(replay, gid, user) == await observe(runtime(games), gid, user)
+    with pytest.raises(GameConflictError, match="different request"):
+        await resumed.execute_move(**{**action, "uci": "d2d4"})
+    with pytest.raises(GameForbiddenError):
+        await resumed.execute_move(**{**action, "user_id": "outsider"})
+
+
+@pytest.mark.asyncio
+async def test_wild16_both_histories_restore_private_sheet_suggestions_and_public_calls():
+    white_views = []
+    for black_move in ("e7e6", "e7e5"):
+        games = FakeGamesCollection()
+        doc = active_game_doc(rule_variant="wild16")
+        games.docs.append(doc)
+        service = runtime(games)
+        gid = doc["game_code"]
+        async def play(user, uci):
+            return await service.execute_move(game_id=gid, user_id=user, uci=uci, action_id=str(uuid4()))
+        for user, uci in [("u1", "a2a4"), ("u2", "a7a5"), ("u1", "e2e4"), ("u2", black_move), ("u1", "g1f3")]:
+            assert (await play(user, uci))["move_done"]
+        if black_move == "e7e5":
+            assert not (await play("u2", "e5e4"))["move_done"]
+        assert (await play("u2", "g8f6"))["move_done"]
+        before_white, before_black = [await observe(service, gid, u) for u in ("u1", "u2")]
+        assert "a4a5" in before_white[0]["allowed_moves"]
+        opponent = await service.subscribe_game_events(game_id=gid, user_id="u2")
+        connected = opponent.queue.get_nowait()
+        checkpoint = doc["play_checkpoint"]
+        key = dict(game_id=gid, user_id="u1", uci="a4a5", action_id=str(uuid4()))
+        result = await service.execute_move(**key)
+        assert not result["move_done"] and result["announcement"] == "ILLEGAL_MOVE"
+        assert doc["play_checkpoint"] != checkpoint and opponent.queue.empty()
+        cold = runtime(games)
+        assert await cold.execute_move(**key) == result
+        assert (await cold.subscribe_game_events(game_id=gid, user_id="u2")).queue.get_nowait() == connected
+        assert before_black == await observe(cold, gid, "u2")
+        warm = await observe(service, gid, "u1")
+        assert warm == await observe(cold, gid, "u1")
+        state = warm[0]
+        assert state["move_number"] == 7 and state["turn"] == "white"
+        assert "a4a5" not in state["allowed_moves"] and state["clock"] == before_white[0]["clock"]
+        last_turn = state["scoresheet"]["turns"][-1]["white"]
+        assert [row["move_uci"] for row in last_turn if row["kind"] == "illegal_move"] == ["a4a5"]
+        white_views.append((state["scoresheet"], state["allowed_moves"], state["your_fen"], state["clock"]))
+    assert white_views[0] == white_views[1]
+
+
+@pytest.mark.asyncio
+async def test_ask_resign_and_timeout_replay_their_original_outcomes_even_from_archive():
+    games, archives = FakeGamesCollection(), FakeGamesCollection()
+    doc = active_game_doc()
+    games.docs.append(doc)
+    action = dict(game_id=doc["game_code"], user_id="u1", action_id=str(uuid4()))
+    ask = await runtime(games, archives).execute_ask_any(**action)
+    rev = doc["play_checkpoint"]
+    assert await runtime(games, archives).execute_ask_any(**action) == ask
+    assert doc["play_checkpoint"] == rev
+    with pytest.raises(GameConflictError):
+        await runtime(games, archives).resign_game(**action)
+    resign = {**action, "action_id": str(uuid4())}
+    result = await runtime(games, archives).resign_game(**resign)
+    assert not games.docs and archives.docs[0]["play_checkpoint"] != rev
+    assert await runtime(games, archives).resign_game(**resign) == result
+    assert await runtime(games, archives).execute_ask_any(**action) == ask
+    timed = active_game_doc()
+    timed["time_control"].update(white_remaining=0, last_updated_at=NOW)
+    games.docs.append(timed)
+    for _ in range(2):
+        with pytest.raises(GameValidationError, match="Game timed out"):
+            await runtime(games, archives).execute_move(game_id=str(timed["_id"]), user_id="u1", uci="e2e4", action_id="late")
+
+
+@pytest.mark.asyncio
+async def test_concurrent_workers_match_the_winning_receipt_and_keep_it_private():
+    games = FakeGamesCollection()
+    doc = active_game_doc()
+    games.docs.append(doc)
+    gid = str(doc["_id"])
+    async def action(server, key):
+        return await server.execute_move(game_id=gid, user_id="u1", uci="e2e4", action_id=key)
+    servers = [runtime(games) for _ in range(3)]
+    for server in servers:
+        await server.get_game_state(game_id=gid, user_id="u1")
+    key = str(uuid4())
+    assert await action(servers[0], key) == await action(servers[1], key)
+    with pytest.raises(GameConflictError, match="Game changed"):
+        await action(servers[2], str(uuid4()))
+    assert len(doc["moves"]) == 1
+    assert key not in str(await observe(runtime(games), gid, "u2"))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("command", ["private", "resign", "timeout"])
+async def test_readers_and_subscribers_cannot_see_a_staged_change(command, monkeypatch):
+    games = FakeGamesCollection()
+    doc = active_game_doc(rule_variant="wild16")
+    games.docs.append(doc)
+    gid = doc["game_code"]
+    server = runtime(games)
+    await server.execute_move(game_id=gid, user_id="u1", uci="e2e4")
+    await server.execute_move(game_id=gid, user_id="u2", uci="e7e5")
+    entry = server._cache[doc["_id"]]
+    old_row = deepcopy(entry.game)
+    observers = [await server.subscribe_game_events(game_id=gid, user_id=u) for u in ("u1", "u2")]
+    frames = [o.queue.get_nowait() for o in observers]
+    before = await observe(runtime(games), gid, "u1")
+    entered, release = asyncio.Event(), asyncio.Event()
+    replace = server._replace_game_if_current
+
+    async def wait_for_disk(candidate, state, token):
+        assert candidate["play_checkpoint"] != token
+        entered.set()
+        await release.wait()
+        return await replace(candidate, state, token)
+
+    monkeypatch.setattr(server, "_replace_game_if_current", wait_for_disk)
+    if command == "private":
+        work = server.execute_move(game_id=gid, user_id="u1", uci="e4e5", action_id=str(uuid4()))
+    elif command == "resign":
+        work = server.resign_game(game_id=gid, user_id="u1", action_id=str(uuid4()))
+    else:
+        server.utcnow = lambda: NOW + timedelta(hours=3)
+        work = server.get_game_state(game_id=gid, user_id="u1")
+    pending = asyncio.create_task(work)
+    try:
+        await asyncio.wait_for(entered.wait(), 2)
+        assert not pending.done()
+        assert entry.game == old_row and doc == old_row
+        assert before == await observe(runtime(games), gid, "u1")
+        assert (await server.subscribe_game_events(game_id=gid, user_id="u2")).queue.get_nowait() == frames[1]
+        assert all(o.queue.empty() for o in observers)
+    finally:
+        release.set()
+        await pending
+    assert doc["play_checkpoint"] != old_row["play_checkpoint"]
+    assert observers[0].queue.get_nowait()["type"] == "game_changed"
+    assert observers[1].queue.empty() == (command == "private")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("command", ["move", "ask"])
+async def test_clock_expiring_on_stale_worker_replays_earlier_winning_action(command):
+    games = FakeGamesCollection()
+    doc = active_game_doc()
+    doc["time_control"]["last_updated_at"] = NOW
+    games.docs.append(doc)
+    gid = doc["game_code"]
+    winner, late = runtime(games), runtime(games)
+    await late.get_game_state(game_id=gid, user_id="u1")
+    key = dict(game_id=gid, user_id="u1", action_id=str(uuid4()))
+
+    async def play(service):
+        if command == "move":
+            return await service.execute_move(**key, uci="e2e4")
+        return await service.execute_ask_any(**key)
+
+    expected = await play(winner)
+    stored = deepcopy(doc)
+    late.utcnow = lambda: NOW + timedelta(hours=2)
+    assert await play(late) == expected
+    assert doc == stored
+
+
+@pytest.mark.asyncio
+async def test_background_maintenance_does_not_discard_an_entry_that_advanced(monkeypatch):
+    games = FakeGamesCollection()
+    doc = active_game_doc(white_role="bot", black_role="bot")
+    games.docs.append(doc)
+    service = runtime(games)
+    entry = await service._prime_cache(doc, persisted=False)
+    assert await service._active_games_not_in_cache() == []
+    entered, release = asyncio.Event(), asyncio.Event()
+
+    async def stale_write(snapshot):
+        entered.set()
+        await release.wait()
+        return False
+
+    monkeypatch.setattr(service, "_persist_game_document", stale_write)
+    service._schedule_flush(entry, reason="maintenance")
+    first = entry.flush_task
+    await entered.wait()
+    service._schedule_flush(entry, reason="maintenance")
+    assert entry.flush_task is first
+    entry.version += 1
+    release.set()
+    await first
+    assert not entry.discarded and entry.dirty
+    games.docs.clear()
+    with pytest.raises(GameValidationError):
+        await service.resign_game(game_id=str(doc["_id"]), user_id="u1")
+
+
+@pytest.mark.asyncio
+async def test_restart_between_terminal_commit_and_archival_freezes_clock_and_does_not_reannounce():
+    games, archives = FakeGamesCollection(), FakeGamesCollection()
+    doc = active_game_doc()
+    doc["time_control"]["last_updated_at"] = NOW - timedelta(seconds=10)
+    games.docs.append(doc)
+    service = runtime(games, archives)
+    key = dict(game_id=doc["game_code"], user_id="u1", action_id=str(uuid4()))
+
+    async def stop_before_archive(game):
+        raise ConnectionError("process lost before archival")
+
+    service._finalize_completed_game = stop_before_archive
+    with pytest.raises(ConnectionError):
+        await service.resign_game(**key)
+    cold = runtime(games, archives)
+    observed = await cold.subscribe_game_events(game_id=key["game_id"], user_id="u2")
+    assert observed.queue.get_nowait()["state"] == "completed"
+    reply = await cold.resign_game(**key)
+    assert reply["result"] == {"winner": "black", "reason": "resignation"}
+    state = await cold.get_game_state(game_id=key["game_id"], user_id="u1")
+    assert state.clock.active_color is None and state.clock.white_remaining == 890
+    assert not games.docs and len(archives.docs) == 1 and observed.queue.empty()
