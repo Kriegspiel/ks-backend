@@ -195,6 +195,59 @@ async def test_readers_and_subscribers_cannot_see_a_staged_change(command, monke
 
 
 @pytest.mark.asyncio
+async def test_wild16_private_save_does_not_change_the_opponents_cached_view(monkeypatch):
+    games = FakeGamesCollection()
+    doc = active_game_doc(rule_variant="wild16")
+    games.docs.append(doc)
+    server = runtime(games)
+    gid = doc["game_code"]
+    for user, move in (("u1", "e2e4"), ("u2", "e7e5"), ("u1", "g1f3")):
+        assert (await server.execute_move(game_id=gid, user_id=user, uci=move))["move_done"]
+
+    entry = server._cache[doc["_id"]]
+    before = await observe(server, gid, "u1")
+    white_cache = entry.state_projection_cache["white"]
+    black = await server.get_game_state(game_id=gid, user_id="u2")
+    assert "e5e4" in black.allowed_moves
+    white_stream = await server.subscribe_game_events(game_id=gid, user_id="u1")
+    black_stream = await server.subscribe_game_events(game_id=gid, user_id="u2")
+    white_handshake = white_stream.queue.get_nowait()
+    black_stream.queue.get_nowait()
+    entered, release = asyncio.Event(), asyncio.Event()
+    save = server._replace_game_if_current
+
+    async def wait_for_disk(candidate, state, token):
+        entered.set()
+        await release.wait()
+        return await save(candidate, state, token)
+
+    monkeypatch.setattr(server, "_replace_game_if_current", wait_for_disk)
+    pending = asyncio.create_task(server.execute_move(game_id=gid, user_id="u2", uci="e5e4", action_id=str(uuid4())))
+    try:
+        await asyncio.wait_for(entered.wait(), 2)
+        assert await asyncio.wait_for(observe(server, gid, "u1"), 2) == before
+        assert await asyncio.wait_for(server.get_game_state(game_id=gid, user_id="u2"), 2) == black
+        stream = await server.subscribe_game_events(game_id=gid, user_id="u1")
+        assert stream.queue.get_nowait() == white_handshake
+        assert white_stream.queue.empty() and black_stream.queue.empty()
+    finally:
+        release.set()
+        rejected = await pending
+    assert rejected["announcement"] == "ILLEGAL_MOVE"
+    assert white_stream.queue.empty()
+    assert black_stream.queue.get_nowait()["type"] == "game_changed"
+    assert await observe(server, gid, "u1") == before
+    assert entry.state_projection_cache["white"] is white_cache
+    after_black = (await server.get_game_state(game_id=gid, user_id="u2")).model_dump()
+    assert "e5e4" not in after_black["allowed_moves"]
+    assert after_black["scoresheet"]["turns"][-1]["black"][-1]["kind"] == "illegal_move"
+    assert (await server.execute_move(game_id=gid, user_id="u2", uci="g8f6"))["move_done"]
+    after = await observe(server, gid, "u1")
+    assert (before[0]["move_number"], after[0]["move_number"]) == (4, 5)
+    assert after == await observe(runtime(games), gid, "u1")
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("command", ["move", "ask"])
 async def test_clock_expiring_on_stale_worker_replays_earlier_winning_action(command):
     games = FakeGamesCollection()

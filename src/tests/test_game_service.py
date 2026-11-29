@@ -999,7 +999,7 @@ async def test_background_flush_passes_one_detached_snapshot_to_the_database(mon
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("variant", ["berkeley", "berkeley_any", "cincinnati", "wild16", "rand", "english", "crazykrieg"])
-async def test_public_move_visibility_waits_for_its_checkpoint(variant: str, monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_public_move_visibility_starts_at_its_checkpoint(variant: str, monkeypatch: pytest.MonkeyPatch) -> None:
     game = active_game_doc(rule_variant=variant)
     gid = game["game_code"]
     games = FakeGamesCollection()
@@ -1008,6 +1008,8 @@ async def test_public_move_visibility_waits_for_its_checkpoint(variant: str, mon
     before = await service.get_game(game_id=gid)
     sub = await service.subscribe_game_events(game_id=gid, user_id="u2")
     assert sub.queue.get_nowait()["move_number"] == 1
+    find_one = AsyncMock(wraps=games.find_one)
+    monkeypatch.setattr(games, "find_one", find_one)
 
     started, release = asyncio.Event(), asyncio.Event()
     replace = service._replace_game_if_current
@@ -1032,18 +1034,28 @@ async def test_public_move_visibility_waits_for_its_checkpoint(variant: str, mon
         reconnect = await service.subscribe_game_events(game_id=gid, user_id="u2")
         assert reconnect.queue.get_nowait()["move_number"] == 1
 
-        reads = asyncio.gather(
-            service.get_game(game_id=gid),
-            service.get_game_state(game_id=gid, user_id="u2"),
-            service.get_game_transcript(game_id=gid, user_id="u2"),
+        meta, state, transcript, status = await asyncio.wait_for(
+            asyncio.gather(
+                service.get_game(game_id=gid),
+                service.get_game_state(game_id=gid, user_id="u2"),
+                service.get_game_transcript(game_id=gid, user_id="u2"),
+                service.get_game_public_status(game_id=gid),
+            ),
+            2,
         )
-        await asyncio.sleep(0)
-        assert not reads.done()
+        assert meta == before
+        assert (state.move_number, state.turn, state.ply_count) == (1, "white", 0)
+        assert transcript.moves == []
+        assert status == {"game_code": gid, "state": "active"}
+        assert sub.queue.empty()
+        find_one.assert_not_awaited()
     finally:
         release.set()
         assert (await asyncio.wait_for(move, 2))["move_done"]
 
-    meta, state, transcript = await reads
+    meta = await service.get_game(game_id=gid)
+    state = await service.get_game_state(game_id=gid, user_id="u2")
+    transcript = await service.get_game_transcript(game_id=gid, user_id="u2")
     assert meta.move_number == state.move_number == games.docs[0]["move_number"] == 2
     assert len(transcript.moves) == 1
     assert sub.queue.get_nowait()["move_number"] == reconnect.queue.get_nowait()["move_number"] == 2
@@ -1107,7 +1119,7 @@ async def test_delayed_private_save_cannot_roll_back_or_resurrect_a_game(ends_ga
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("failure", ["before_write", "lost_ack", "cancelled"])
-async def test_checkpoint_failure_reloads_the_database_for_queued_reads_and_retries(failure, monkeypatch):
+async def test_checkpoint_failure_reloads_after_reading_the_last_committed_view(failure, monkeypatch):
     games = FakeGamesCollection()
     game = active_game_doc()
     games.docs.append(game)
@@ -1135,18 +1147,22 @@ async def test_checkpoint_failure_reloads_the_database_for_queued_reads_and_retr
     first = asyncio.create_task(submit())
     await asyncio.wait_for(started.wait(), 2)
     retired = service._cache[game["_id"]]
-    state = asyncio.create_task(service.get_game_state(game_id=gid, user_id="u2"))
-    metadata = asyncio.create_task(service.get_game(game_id=gid))
-    retry = asyncio.create_task(submit())
-    await asyncio.sleep(0)
-    assert sub.queue.empty() and not retry.done()
-    if failure == "cancelled":
-        first.cancel()
-    release.set()
-    with pytest.raises(asyncio.CancelledError if failure == "cancelled" else OSError):
-        await first
-    expected = 1 if failure == "before_write" else 2
-    assert (await state).move_number == (await metadata).move_number == expected
+    retry = None
+    try:
+        state, metadata = await asyncio.wait_for(
+            asyncio.gather(service.get_game_state(game_id=gid, user_id="u2"), service.get_game(game_id=gid)), 2
+        )
+        assert state.move_number == metadata.move_number == 1
+        retry = asyncio.create_task(submit())
+        await asyncio.sleep(0)
+        assert sub.queue.empty() and not retry.done()
+    finally:
+        if failure == "cancelled":
+            first.cancel()
+        release.set()
+        with pytest.raises(asyncio.CancelledError if failure == "cancelled" else OSError):
+            await first
+    assert retry is not None
     if failure == "before_write":
         assert (await retry)["move_done"]
         assert sub.queue.get_nowait()["move_number"] == 2
@@ -1158,6 +1174,33 @@ async def test_checkpoint_failure_reloads_the_database_for_queued_reads_and_retr
     assert retired.discarded and not retired.dirty
     assert len(games.docs[0]["moves"]) == 1
     assert (await GameService(games).get_game(game_id=gid)).move_number == 2
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("view", ["state", "metadata"])
+async def test_read_reloads_an_entry_retired_during_cache_lookup(view):
+    games = FakeGamesCollection()
+    game = active_game_doc()
+    games.docs.append(game)
+    service = GameService(games)
+    gid = game["game_code"]
+    entry = await service._entry_for_action(gid)
+    assert (await GameService(games).execute_move(game_id=gid, user_id="u1", uci="e2e4"))["move_done"]
+
+    async def discard():
+        async with entry.lock:
+            await service._discard_entry_locked(entry)
+
+    read = service.get_game_state(game_id=gid, user_id="u2") if view == "state" else service.get_game(game_id=gid)
+    async with service._cache_lock:
+        waiting = asyncio.create_task(read)
+        await asyncio.sleep(0)
+        retiring = asyncio.create_task(discard())
+        await asyncio.sleep(0)
+        assert entry.discarded and entry.lock.locked()
+    await retiring
+    result = await asyncio.wait_for(waiting, 2)
+    assert (result.move_number, result.turn) == (2, "black")
 
 
 @pytest.mark.asyncio
@@ -1757,12 +1800,7 @@ async def test_get_game_state_auto_completes_llm_bot_at_turn_limit(monkeypatch: 
     human_game["llm_bot_turn_limits"] = {"black": 128}
     human_games.docs.append(human_game)
     human_service = GameService(human_games)
-    human_involved_checks = iter([False, True])
-
-    def toggled_human_involved(game: dict) -> bool:  # noqa: ARG001
-        return next(human_involved_checks, True)
-
-    monkeypatch.setattr(human_service, "_is_human_involved_game", toggled_human_involved)
+    monkeypatch.setattr(human_service, "_is_human_involved_game", lambda doc: doc["state"] == "completed")
 
     human_state = await human_service.get_game_state(game_id=str(human_game["_id"]), user_id="u1")
 

@@ -227,6 +227,7 @@ class GameService:
         self._rng = rng
         self._clock = ClockService()
         self._cache: dict[ObjectId, CachedGameEntry] = {}
+        self._cached_codes: dict[str, ObjectId] = {}
         self._cache_lock = asyncio.Lock()
         # Only outstanding database reads keep their game's eviction signal alive.
         self._read_evictions: WeakValueDictionary[ObjectId, asyncio.Event] = WeakValueDictionary()
@@ -861,6 +862,8 @@ class GameService:
                 if not self._is_pre_start_active_game_expired(game=entry.game, now=pre_start_expiry):
                     return
             self._cache.pop(game_id, None)
+            if entry is not None:
+                self._cached_codes.pop(entry.game.get("game_code", ""), None)
             if signal := self._read_evictions.pop(game_id, None):
                 signal.set()
 
@@ -891,6 +894,8 @@ class GameService:
                 last_persisted_ply=self._ply_count(game) if persisted else 0,
             )
             self._cache[game["_id"]] = entry
+            if code := game.get("game_code"):
+                self._cached_codes[code] = game["_id"]
         return entry
 
     async def _prime_cache(self, game: dict[str, Any], *, persisted: bool) -> CachedGameEntry:
@@ -933,7 +938,7 @@ class GameService:
         return stored or cache_updated
 
     async def _get_game_for_runtime(self, *, game_id: str) -> tuple[dict[str, Any], CachedGameEntry | None]:
-        oid = await self._resolve_live_game_object_id(game_id)
+        oid = self._cached_codes.get(game_id.strip().upper()) or await self._resolve_live_game_object_id(game_id)
         while True:
             async with self._cache_lock:
                 cached = self._cache.get(oid)
@@ -976,8 +981,17 @@ class GameService:
                 return
 
     async def _live_game_snapshot(self, game_id: str) -> dict[str, Any]:
-        async with self._locked_action(game_id) as entry:
-            return deepcopy(entry.game)
+        while True:
+            game, entry = await self._get_game_for_runtime(game_id=game_id)
+            if entry is None:
+                return game
+            if not entry.discarded and game["state"] == "active":
+                # Move commits replace the game document. Published play fields
+                # stay stable while metadata or transcripts read this reference.
+                return game
+            async with entry.lock:
+                if not entry.discarded:
+                    return deepcopy(entry.game)
 
     async def _get_game_for_state(self, *, game_id: str) -> tuple[dict[str, Any], CachedGameEntry | None, bool]:
         try:
@@ -2633,44 +2647,44 @@ class GameService:
             clock = ClockState.model_validate(clock)
         return response.model_copy(update={"clock": clock})
 
-    async def _project_game_state_response(
+    def _project_game_state_response(
         self,
         *,
         game: dict[str, Any],
         entry: CachedGameEntry | None,
         viewer_color: PlayerColor,
+        time_control: dict[str, Any],
         now: datetime,
     ) -> GameStateResponse:
-        if entry is None:
-            time_control = self._active_time_control(game=game, now=now)
-            return self._build_game_state_projection_response(
+        cached = entry.state_projection_cache.get(viewer_color) if entry is not None else None
+        if cached is None:
+            cached = self._build_game_state_projection_response(
                 game=game,
                 viewer_color=viewer_color,
                 time_control=time_control,
                 now=now,
             )
-
-        async with entry.lock:
-            game = entry.game
-            time_control = self._active_time_control(game=game, now=now)
-            cached = entry.state_projection_cache.get(viewer_color)
-            if cached is None:
-                cached = self._build_game_state_projection_response(
-                    game=game,
-                    viewer_color=viewer_color,
-                    time_control=time_control,
-                    now=now,
-                )
+            if entry is not None:
                 entry.state_projection_cache[viewer_color] = cached
-            return self._game_state_response_with_current_clock(cached, time_control=time_control, now=now)
+            return cached
+        return self._game_state_response_with_current_clock(cached, time_control=time_control, now=now)
 
     async def get_game_state(self, *, game_id: str, user_id: str) -> GameStateResponse:
-        timed_out = False
-        completed_by_llm_bot_limit = False
+        changed = False
         while True:
             game, entry, archived = await self._get_game_for_state(game_id=game_id)
             now = self.utcnow()
+            time_control = self._active_time_control(game=game, now=now)
             if entry is None:
+                break
+            if (
+                not entry.discarded
+                and game.get("state") == "active"
+                and self._is_human_involved_game(game)
+                and self._clock.check_timeout(time_control=time_control, now=now) is None
+            ):
+                # There is no await from selecting the committed game through
+                # reading or rebuilding its projection for this seat.
                 break
             async with entry.lock:
                 if entry.discarded:
@@ -2681,30 +2695,34 @@ class GameService:
                     self._clock.check_timeout(time_control=time_control, now=now) if game.get("state") == "active" else None
                 )
                 if timeout is not None:
-                    game = await self._commit_timeout_locked(entry, timeout, now=now)
-                    timed_out = True
+                    await self._commit_timeout_locked(entry, timeout, now=now)
+                    changed = True
                 elif self._apply_llm_bot_turn_limit_locked(game=(candidate := dict(game)), now=now):
                     await self._commit_game_change_locked(entry, candidate, now=now, reason="llm-bot-turn-limit")
-                    game = entry.game
-                    completed_by_llm_bot_limit = True
-                break
+                    changed = True
+                game = entry.game
+                if changed:
+                    time_control = self._active_time_control(game=game, now=now)
+            break
         if entry is None and not archived:
             if game.get("state") == "completed":
-                # A previous worker already committed this outcome. Finish any
-                # interrupted archival without announcing the action again.
+                # Finish any interrupted archival without announcing the action again.
                 game = await self._finalize_completed_game(game)
             else:
                 game = await self._adjudicate_timeout_if_needed(game=game, now=now)
-                timed_out = game.get("state") == "completed"
+                changed = game.get("state") == "completed"
+            time_control = self._active_time_control(game=game, now=now)
 
-        if timed_out or completed_by_llm_bot_limit:
+        if changed:
             await self._publish_game_event(game, event_type="game_changed")
+            entry = None
 
         color = self._player_color_for_user(game, user_id)
         if color is None:
             raise GameForbiddenError(code="FORBIDDEN", message="Only participants can access this game state")
-
-        return await self._project_game_state_response(game=game, entry=entry, viewer_color=color, now=now)
+        return self._project_game_state_response(
+            game=game, entry=entry, viewer_color=color, time_control=time_control, now=now
+        )
 
     @classmethod
     def _stored_move(
@@ -2823,7 +2841,8 @@ class GameService:
             if color is None:
                 raise GameForbiddenError(code="FORBIDDEN", message="Only participants can mutate this game")
 
-            if (prior := await self._check_action_timeout_locked(entry, action, now=now, time_control=time_control)) is not None:
+            prior = await self._check_action_timeout_locked(entry, action, now=now, time_control=time_control)
+            if prior is not None:
                 return prior
             if game.get("state") != "active":
                 raise GameValidationError(code="GAME_NOT_ACTIVE", message="Game is not active")
@@ -2898,7 +2917,8 @@ class GameService:
             if color is None:
                 raise GameForbiddenError(code="FORBIDDEN", message="Only participants can mutate this game")
 
-            if (prior := await self._check_action_timeout_locked(entry, action, now=now, time_control=time_control)) is not None:
+            prior = await self._check_action_timeout_locked(entry, action, now=now, time_control=time_control)
+            if prior is not None:
                 return prior
             if game.get("state") != "active":
                 raise GameValidationError(code="GAME_NOT_ACTIVE", message="Game is not active")
@@ -3035,4 +3055,4 @@ class GameService:
             raise GameConflictError(code="GAME_NOT_WAITING", message="Game is no longer deletable")
 
     async def hydrate_document(self, *, game_id: str) -> GameDocument:
-        return GameDocument.from_mongo(await self._live_game_snapshot(game_id))
+        return GameDocument.from_mongo(deepcopy(await self._live_game_snapshot(game_id)))
