@@ -746,13 +746,16 @@ class GameService:
         return isinstance(announcement, str) and announcement in NONSENSE_HISTORY_ANNOUNCEMENTS
 
     @staticmethod
-    def _is_private_illegal_attempt(*, rule_variant: str, source: dict[str, Any]) -> bool:
-        return rule_variant == "wild16" and source.get("announcement") == "ILLEGAL_MOVE" and not source.get("move_done")
+    def _is_private_attempt(*, rule_variant: str, source: dict[str, Any]) -> bool:
+        return not source.get("move_done") and (rule_variant, source.get("announcement")) in (
+            ("wild16", "ILLEGAL_MOVE"),
+            ("dutch", "NONSENSE"),
+        )
 
     @classmethod
     def _should_store_public_history_entry(cls, *, rule_variant: str, source: dict[str, Any]) -> bool:
         return not (
-            cls._is_nonsense_history_entry(source) or cls._is_private_illegal_attempt(rule_variant=rule_variant, source=source)
+            cls._is_nonsense_history_entry(source) or cls._is_private_attempt(rule_variant=rule_variant, source=source)
         )
 
     @classmethod
@@ -2999,7 +3002,7 @@ class GameService:
             rule_variant = game.get("rule_variant", "berkeley_any")
             private_to = None
             timeout = None
-            if not outcome["game_over"] and self._is_private_illegal_attempt(rule_variant=rule_variant, source=outcome):
+            if not outcome["game_over"] and self._is_private_attempt(rule_variant=rule_variant, source=outcome):
                 private_to = color
             else:
                 time_control = self._clock.deduct_and_increment(

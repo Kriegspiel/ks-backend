@@ -800,4 +800,6 @@ def test_all_tutor_routes_are_fil_only_and_have_no_legacy_endpoints(service):
 
 
 def test_dutch_tutor_explains_optional_moves_after_can_i():
-    assert any("either answer allows any move" in line for line in rules("dutch")["principles"])
+    principles = " ".join(rules("dutch")["principles"])
+    assert "Before the first automatic Can-I notice, pawn captures cannot be tried" in principles
+    assert "Yes allows any move. No rules out pawn captures for that turn" in principles
