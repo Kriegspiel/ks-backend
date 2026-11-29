@@ -8,7 +8,7 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 from app.llm_bot_policy import LlmBotTier
 
 GameState = Literal["waiting", "active", "completed"]
-RuleVariant = Literal["berkeley", "berkeley_any", "cincinnati", "wild16", "rand", "english", "crazykrieg"]
+RuleVariant = Literal["berkeley", "berkeley_any", "cincinnati", "wild16", "rand", "english", "dutch", "crazykrieg"]
 PlayerColor = Literal["white", "black"]
 OpponentType = Literal["human", "bot"]
 PieceAnnouncement = Literal["PAWN", "PIECE", "KNIGHT", "BISHOP", "ROOK", "QUEEN"]
@@ -134,6 +134,8 @@ class MoveResponse(BaseModel):
     capture_square: str | None = None
     captured_piece_announcement: PieceAnnouncement | None = None
     dropped_piece_announcement: PieceAnnouncement | None = None
+    with_can_i: bool | None = None
+    can_i_notice: PlayerColor | None = None
     en_passant_announced: bool | None = None
     promotion_announced: bool | None = None
     next_turn_pawn_tries: int | None = Field(default=None, ge=0)
@@ -297,6 +299,8 @@ class TranscriptAnswer(BaseModel):
     capture_square: str | None = None
     captured_piece_announcement: PieceAnnouncement | None = None
     dropped_piece_announcement: PieceAnnouncement | None = None
+    with_can_i: bool | None = None
+    can_i_notice: PlayerColor | None = None
     en_passant_announced: bool | None = None
     promotion_announced: bool | None = None
     special: str | None = None

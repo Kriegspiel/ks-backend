@@ -99,6 +99,8 @@ OPTIONAL_MOVE_ANNOUNCEMENTS = (
     "capture_square",
     "captured_piece_announcement",
     "dropped_piece_announcement",
+    "with_can_i",
+    "can_i_notice",
     "en_passant_announced",
     "promotion_announced",
     "next_turn_pawn_tries",
@@ -781,6 +783,8 @@ class GameService:
             "capture_square": answer.get("capture_square"),
             "captured_piece_announcement": answer.get("captured_piece_announcement"),
             "dropped_piece_announcement": answer.get("dropped_piece_announcement"),
+            "with_can_i": answer.get("with_can_i"),
+            "can_i_notice": answer.get("can_i_notice"),
             "en_passant_announced": answer.get("en_passant_announced"),
             "promotion_announced": answer.get("promotion_announced"),
             "next_turn_pawn_tries": answer.get("next_turn_pawn_tries"),
@@ -1643,6 +1647,8 @@ class GameService:
                 "capture_square": move.get("capture_square"),
                 "captured_piece_announcement": move.get("captured_piece_announcement"),
                 "dropped_piece_announcement": move.get("dropped_piece_announcement"),
+                "with_can_i": move.get("with_can_i"),
+                "can_i_notice": move.get("can_i_notice"),
                 "en_passant_announced": move.get("en_passant_announced"),
                 "promotion_announced": move.get("promotion_announced"),
                 "special": move.get("special_announcement"),
@@ -2709,6 +2715,7 @@ class GameService:
         viewer_scoresheet = build_viewer_scoresheet(
             viewer_color=viewer_color,
             stored_scoresheet=stored_scoresheets[viewer_color],
+            rule_variant=game.get("rule_variant"),
         )
         referee_turns = viewer_scoresheet["turns"]
         return GameStateResponse(
@@ -2874,6 +2881,8 @@ class GameService:
             "capture_square": outcome["capture_square"],
             "captured_piece_announcement": outcome.get("captured_piece_announcement"),
             "dropped_piece_announcement": outcome.get("dropped_piece_announcement"),
+            "with_can_i": outcome.get("with_can_i"),
+            "can_i_notice": outcome.get("can_i_notice"),
             "en_passant_announced": outcome.get("en_passant_announced"),
             "promotion_announced": outcome.get("promotion_announced"),
             "next_turn_pawn_tries": outcome.get("next_turn_pawn_tries"),

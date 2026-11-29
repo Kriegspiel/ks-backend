@@ -9,12 +9,12 @@ from app.llm_bot_policy import GPT_SOL_AGENT_USERNAME, LlmBotTier
 
 SupportedRuleVariant = str
 LlmReasoningLevel = Literal["none", "enabled", "low", "medium", "high", "xhigh", "max"]
-ALL_SUPPORTED_RULE_VARIANTS = ["berkeley", "berkeley_any", "cincinnati", "wild16", "rand", "english", "crazykrieg"]
-SUPPORTED_RULE_VARIANT_VALUES = frozenset(ALL_SUPPORTED_RULE_VARIANTS)
+RANDOBOT_DEFAULT_RULE_VARIANTS = ["berkeley", "berkeley_any", "cincinnati", "wild16", "rand", "english", "crazykrieg"]
+SUPPORTED_RULE_VARIANT_VALUES = frozenset([*RANDOBOT_DEFAULT_RULE_VARIANTS, "dutch"])
 DEFAULT_SUPPORTED_RULE_VARIANTS = ["berkeley", "berkeley_any"]
 BOT_USERNAME_PATTERN = r"^[a-zA-Z0-9_]+$"
 BOT_SPECIFIC_DEFAULT_RULE_VARIANTS: dict[str, list[SupportedRuleVariant]] = {
-    "randobot": ALL_SUPPORTED_RULE_VARIANTS,
+    "randobot": RANDOBOT_DEFAULT_RULE_VARIANTS,
     "randobotany": ["berkeley_any"],
     GPT_SOL_AGENT_USERNAME: ["berkeley_any"],
 }

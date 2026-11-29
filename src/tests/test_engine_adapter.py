@@ -617,3 +617,18 @@ def test_public_reserve_summary_defaults_to_zero_for_non_drop_rulesets() -> None
         "white": {"pawns": 0, "knights": 0, "bishops": 0, "rooks": 0, "queens": 0},
         "black": {"pawns": 0, "knights": 0, "bishops": 0, "rooks": 0, "queens": 0},
     }
+
+
+def test_dutch_legacy_roundtrip_preserves_enquiry_and_capture_and_reads_older_english():
+    game = create_new_game(rule_variant="dutch")
+    attempt_move(game, "e2e4")
+    notice = attempt_move(game, "d7d5")
+    assert notice["can_i_notice"] == "white"
+    resumed = deserialize_game_state(_serialize_legacy_game_state(game))
+    assert attempt_move(resumed, "e4d5")["with_can_i"] is True
+    restored = deserialize_game_state(_serialize_legacy_game_state(resumed))
+    assert restored.snapshot().white_scoresheet == resumed.snapshot().white_scoresheet
+
+    previous = serialize_game_state(create_new_game(rule_variant="english"))
+    previous["schema_version"] = 9
+    assert deserialize_game_state(previous).ruleset_id == "english"

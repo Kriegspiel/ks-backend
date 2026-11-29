@@ -16,7 +16,7 @@ from tests.test_game_service import FakeGamesCollection, active_game_doc
 
 
 NOW = datetime(2026, 11, 1, 12, 30, 0, 123000, tzinfo=UTC)
-VARIANTS = ["berkeley", "berkeley_any", "cincinnati", "wild16", "rand", "english", "crazykrieg"]
+VARIANTS = ["berkeley", "berkeley_any", "cincinnati", "wild16", "rand", "english", "dutch", "crazykrieg"]
 
 
 def runtime(games, archives=None):
@@ -897,3 +897,54 @@ async def test_restart_between_terminal_commit_and_archival_freezes_clock_and_do
     state = await cold.get_game_state(game_id=key["game_id"], user_id="u1")
     assert state.clock.active_color is None and state.clock.white_remaining == 890
     assert not games.docs and len(archives.docs) == 1 and observed.queue.empty()
+
+
+@pytest.mark.asyncio
+async def test_dutch_public_enquiry_and_private_attempt_squares_survive_restart():
+    games = FakeGamesCollection()
+    doc = active_game_doc(rule_variant="dutch")
+    games.docs.append(doc)
+    gid = doc["game_code"]
+    service = runtime(games)
+
+    async def move(user, uci):
+        return await service.execute_move(game_id=gid, user_id=user, uci=uci)
+
+    async def ask(user):
+        return await service.execute_ask_any(game_id=gid, user_id=user)
+
+    with pytest.raises(GameValidationError, match="not available"):
+        await ask("u1")
+    await move("u1", "e2e4")
+    assert (await move("u2", "d7d5"))["can_i_notice"] == "white"
+    service = runtime(games)
+    with pytest.raises(GameValidationError, match="not available"):
+        await ask("u1")
+    for user in ("u1", "u2"):
+        state, _, transcript = await observe(service, gid, user)
+        assert "White can capture with a pawn" in str(state["referee_turns"])
+        assert transcript["moves"][-1]["answer"]["can_i_notice"] == "white"
+        assert "ask_any" not in state["possible_actions"]
+    await move("u1", "g1f3")
+    assert (await ask("u2"))["has_any"]
+    assert (await move("u2", "d5c4"))["announcement"] == "ILLEGAL_MOVE"
+    service = runtime(games)
+    white, _, transcript = await observe(service, gid, "u1")
+    assert "d5c4" not in str(white) and "d5c4" not in str(transcript)
+    assert "Illegal move" in str(white["referee_turns"])
+    assert "Opponent asked Can-I? — Yes" in str(white["referee_turns"])
+    assert "ask_any" not in (await service.get_game_state(game_id=gid, user_id="u2")).possible_actions
+    answer = await move("u2", "d5e4")
+    assert answer["with_can_i"] and answer["capture_square"] == "e4"
+    for user in ("u1", "u2"):
+        state, _, transcript = await observe(runtime(games), gid, user)
+        assert "Capture with Can-I at E4" in str(state["referee_turns"])
+        assert transcript["moves"][-1]["answer"]["with_can_i"] is True
+        assert transcript["moves"][-1]["answer"]["captured_piece_announcement"] is None
+    assert not (await ask("u1"))["has_any"]
+    assert (await move("u1", "b2a3"))["announcement"] == "ILLEGAL_MOVE"
+    assert (await move("u1", "d2d3"))["move_done"]
+
+    rebuilt = reconstruct_scoresheets_from_moves(doc["moves"], rule_variant="dutch")
+    black_turn = rebuilt["black"]["moves_own"][1]
+    assert [entry["answer"]["main_announcement"] for entry in black_turn] == ["HAS_ANY", "ILLEGAL_MOVE", "CAPTURE_DONE"]

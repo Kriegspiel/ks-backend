@@ -85,7 +85,7 @@ def compute_possible_actions(
 
     has_move = False
     has_ask_any = False
-    allow_ask_any = (rule_variant or 'berkeley_any') in {'berkeley_any', 'english', 'crazykrieg'}
+    allow_ask_any = (rule_variant or 'berkeley_any') in {'berkeley_any', 'english', 'dutch', 'crazykrieg'}
     for option in engine.possible_to_ask:
         question_type = option.question_type.name
         has_move = has_move or question_type == 'COMMON'
@@ -105,6 +105,7 @@ def _format_public_announcement(
     *,
     captured_piece_announcement: str | None = None,
     en_passant_announced: bool | None = None,
+    with_can_i: bool | None = None,
 ) -> str:
     text = _PUBLIC_ANNOUNCEMENT_TEXT.get(code)
     if not text:
@@ -118,6 +119,8 @@ def _format_public_announcement(
             'ROOK': 'Rook',
             'QUEEN': 'Queen',
         }
+        if with_can_i is True:
+            return f'Capture with Can-I at {capture_square.upper()}'
         if en_passant_announced is True:
             return f'En passant capture at {capture_square.upper()}'
         label = captured_piece_labels.get(captured_piece_announcement or '')
@@ -164,7 +167,9 @@ def _format_pawn_try_square(value: Any) -> str:
     return ''
 
 
-def _next_turn_message(*, next_turn_pawn_tries: Any, next_turn_has_pawn_capture: Any, next_turn_pawn_try_squares: Any) -> str:
+def _next_turn_message(*, next_turn_pawn_tries: Any, next_turn_has_pawn_capture: Any, next_turn_pawn_try_squares: Any, can_i_notice: Any = None) -> str:
+    if can_i_notice in ('white', 'black'):
+        return f'{can_i_notice.capitalize()} can capture with a pawn'
     if isinstance(next_turn_pawn_try_squares, list):
         squares = [square for square in (_format_pawn_try_square(square) for square in next_turn_pawn_try_squares) if square]
         if not squares:
@@ -223,6 +228,7 @@ def _status_announcement(message: str, *, perspective: Literal['own', 'opponent'
 def _move_next_turn_message(move: dict[str, Any]) -> str:
     return _next_turn_message(
         next_turn_pawn_tries=move.get('next_turn_pawn_tries'),
+        can_i_notice=move.get('can_i_notice'),
         next_turn_has_pawn_capture=move.get('next_turn_has_pawn_capture'),
         next_turn_pawn_try_squares=move.get('next_turn_pawn_try_squares'),
     )
@@ -231,6 +237,7 @@ def _move_next_turn_message(move: dict[str, Any]) -> str:
 def _answer_next_turn_message(answer: dict[str, Any]) -> str:
     return _next_turn_message(
         next_turn_pawn_tries=answer.get('next_turn_pawn_tries'),
+        can_i_notice=answer.get('can_i_notice'),
         next_turn_has_pawn_capture=answer.get('next_turn_has_pawn_capture'),
         next_turn_pawn_try_squares=answer.get('next_turn_pawn_try_squares'),
     )
@@ -250,6 +257,7 @@ def _move_messages(move: dict[str, Any]) -> list[str]:
                 announcement,
                 capture_square,
                 captured_piece_announcement=captured_piece_announcement,
+                with_can_i=move.get('with_can_i'),
                 en_passant_announced=move.get('en_passant_announced'),
             )
         )
@@ -356,7 +364,7 @@ def build_referee_turns(moves: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return [turns[key] for key in sorted(turns)]
 
 
-def build_viewer_scoresheet(*, viewer_color: PlayerColor, stored_scoresheet: dict[str, Any] | None) -> dict[str, Any]:
+def build_viewer_scoresheet(*, viewer_color: PlayerColor, stored_scoresheet: dict[str, Any] | None, rule_variant: str | None = None) -> dict[str, Any]:
     scoresheet = stored_scoresheet or {'color': viewer_color, 'moves_own': [], 'moves_opponent': [], 'last_move_number': 0}
     own_turns = scoresheet.get('moves_own') if isinstance(scoresheet.get('moves_own'), list) else []
     opponent_turns = scoresheet.get('moves_opponent') if isinstance(scoresheet.get('moves_opponent'), list) else []
@@ -377,7 +385,7 @@ def build_viewer_scoresheet(*, viewer_color: PlayerColor, stored_scoresheet: dic
             if not raw_entry:
                 continue
 
-            normalized = _normalize_scoresheet_entry(raw_entry, perspective=perspective)
+            normalized = _normalize_scoresheet_entry(raw_entry, perspective=perspective, rule_variant=rule_variant)
             if normalized:
                 ensure_turn(turn_number)[color].append(normalized)
 
@@ -475,18 +483,18 @@ def reconstruct_scoresheets_from_moves(
     last_move_number = 0
     completed_plies = 0
     wild16 = rule_variant == 'wild16'
+    group_by_completed_moves = wild16 or rule_variant == 'dutch'
 
     for index, move in enumerate(moves):
         ply = move.get('ply')
-        if wild16:
-            # Private attempts may occupy rows in old records. They never
-            # advance the public turn, or the other player's scoresheet.
+        if group_by_completed_moves:
+            # Questions and rejected attempts occupy rows without ending a turn.
             turn = (completed_plies // 2) + 1
         else:
             turn = (ply + 1) // 2 if isinstance(ply, int) and ply > 0 else (index // 2) + 1
         color = str(move.get('color') or '').lower()
         if color not in {'white', 'black'}:
-            color = 'white' if (completed_plies if wild16 else index) % 2 == 0 else 'black'
+            color = 'white' if (completed_plies if group_by_completed_moves else index) % 2 == 0 else 'black'
         last_move_number = max(last_move_number, turn)
         move_done = bool(move.get('move_done', False))
 
@@ -501,6 +509,8 @@ def reconstruct_scoresheets_from_moves(
                 'capture_square': move.get('capture_square'),
                 'captured_piece_announcement': move.get('captured_piece_announcement'),
                 'dropped_piece_announcement': move.get('dropped_piece_announcement'),
+                'can_i_notice': move.get('can_i_notice'),
+                'with_can_i': move.get('with_can_i'),
                 'en_passant_announced': move.get('en_passant_announced'),
                 'promotion_announced': move.get('promotion_announced'),
                 'next_turn_pawn_tries': move.get('next_turn_pawn_tries'),
@@ -567,7 +577,7 @@ def normalize_wild16_scoresheets(sheets: dict[str, dict[str, Any]]) -> dict[str,
     return rebuilt
 
 
-def _normalize_scoresheet_entry(entry: dict[str, Any], *, perspective: Literal['own', 'opponent']) -> dict[str, Any] | None:
+def _normalize_scoresheet_entry(entry: dict[str, Any], *, perspective: Literal['own', 'opponent'], rule_variant: str | None = None) -> dict[str, Any] | None:
     if not isinstance(entry, dict):
         return None
     question = entry.get('question') if isinstance(entry.get('question'), dict) else {}
@@ -586,6 +596,12 @@ def _normalize_scoresheet_entry(entry: dict[str, Any], *, perspective: Literal['
         prompt = 'Opponent asked any pawn captures'
     else:
         prompt = 'Opponent move'
+
+    if rule_variant == 'dutch':
+        if question_type == 'ASK_ANY':
+            prompt = 'Can-I?' if perspective == 'own' else 'Opponent asked Can-I?'
+            answer_texts = ['Yes' if answer.get('main_announcement') == 'HAS_ANY' else 'No']
+        answer_texts = ['Knight check' if text == 'Check by knight' else text for text in answer_texts]
 
     kind = _announcement_kind(question_type, answer.get('main_announcement'))
     return {
@@ -608,6 +624,7 @@ def _scoresheet_answer_texts(answer: dict[str, Any]) -> list[str]:
                 main,
                 answer.get('capture_square'),
                 captured_piece_announcement=answer.get('captured_piece_announcement'),
+                with_can_i=answer.get('with_can_i'),
                 en_passant_announced=answer.get('en_passant_announced'),
             )
         )

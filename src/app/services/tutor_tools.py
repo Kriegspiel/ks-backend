@@ -47,6 +47,8 @@ def public_answer(answer: dict) -> dict:
             "capture_square",
             "captured_piece_announcement",
             "dropped_piece_announcement",
+            "with_can_i",
+            "can_i_notice",
             "en_passant_announced",
             "promotion_announced",
             "next_turn_pawn_tries",
@@ -120,7 +122,8 @@ def rules(variant: str) -> dict:
             "A successful move attempt commits the move; it is not a free probe.",
             "A rejected attempt may gather information. Rejection counts alone do not measure skill.",
             "Check direction and capture announcements constrain possibilities; they need not locate a piece uniquely.",
-            "After a positive Any? answer a pawn capture must be tried; release after failure depends on this ruleset.",
+            ("The first pawn opportunity counts as Can-I. On later turns either answer allows any move."
+             if variant == "dutch" else "After a positive Any? answer a pawn capture must be tried; release after failure depends on this ruleset."),
             "Separate deductions, hypotheses, and hindsight. One actual position does not describe all possibilities.",
         ],
     }
@@ -344,11 +347,11 @@ class TutorTools:
             hints=document["hints"][: document["hint_count"]],
             hints_remaining=max(0, len(document["hints"]) - document["hint_count"]),
             scoresheet=build_viewer_scoresheet(
-                viewer_color=document["color"], stored_scoresheet=scoresheets[document["color"]]
+                viewer_color=document["color"], stored_scoresheet=scoresheets[document["color"]], rule_variant=document["variant"]
             ),
             target=document["target"] if document["kind"] == "predict" else None,
             due_at=document["due_at"].isoformat(),
-            can_ask_any=rules(document["variant"])["policy"]["allow_ask_any"],
+            can_ask_any=any(move.question_type.name == "ASK_ANY" for move in game.possible_to_ask),
         )
         return response
 
