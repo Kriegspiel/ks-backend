@@ -122,7 +122,8 @@ def rules(variant: str) -> dict:
             "A successful move attempt commits the move; it is not a free probe.",
             "A rejected attempt may gather information. Rejection counts alone do not measure skill.",
             "Check direction and capture announcements constrain possibilities; they need not locate a piece uniquely.",
-            ("The first pawn opportunity counts as Can-I. On later turns either answer allows any move."
+            ("Before the first automatic Can-I notice, pawn captures cannot be tried. On later turns asking is optional. "
+             "Yes allows any move. No rules out pawn captures for that turn. Pawn advances and other pieces' moves remain available."
              if variant == "dutch" else "After a positive Any? answer a pawn capture must be tried; release after failure depends on this ruleset."),
             "Separate deductions, hypotheses, and hindsight. One actual position does not describe all possibilities.",
         ],

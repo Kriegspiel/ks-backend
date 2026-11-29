@@ -621,6 +621,9 @@ def test_public_reserve_summary_defaults_to_zero_for_non_drop_rulesets() -> None
 
 def test_dutch_legacy_roundtrip_preserves_enquiry_and_capture_and_reads_older_english():
     game = create_new_game(rule_variant="dutch")
+    legacy = _serialize_legacy_game_state(game)
+    legacy["possible_to_ask"].append({"question_type": "COMMON", "move_uci": "b2a3"})
+    assert attempt_move(deserialize_game_state(legacy), "b2a3")["announcement"] == "NONSENSE"
     attempt_move(game, "e2e4")
     notice = attempt_move(game, "d7d5")
     assert notice["can_i_notice"] == "white"

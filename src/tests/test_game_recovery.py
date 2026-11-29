@@ -915,6 +915,12 @@ async def test_dutch_public_enquiry_and_private_attempt_squares_survive_restart(
 
     with pytest.raises(GameValidationError, match="not available"):
         await ask("u1")
+    opening = await service.get_game_state(game_id=gid, user_id="u1")
+    assert "b2a3" not in opening.allowed_moves
+    assert {"b2b3", "g1f3"} <= set(opening.allowed_moves)
+    black_view = await observe(service, gid, "u2")
+    assert (await move("u1", "b2a3"))["announcement"] == "NONSENSE"
+    assert await observe(service, gid, "u2") == black_view
     await move("u1", "e2e4")
     assert (await move("u2", "d7d5"))["can_i_notice"] == "white"
     service = runtime(games)
@@ -926,6 +932,7 @@ async def test_dutch_public_enquiry_and_private_attempt_squares_survive_restart(
         assert transcript["moves"][-1]["answer"]["can_i_notice"] == "white"
         assert "ask_any" not in state["possible_actions"]
     await move("u1", "g1f3")
+    assert {"d5c4", "d5e4", "d5d4", "g8f6"} <= set((await service.get_game_state(game_id=gid, user_id="u2")).allowed_moves)
     assert (await ask("u2"))["has_any"]
     assert (await move("u2", "d5c4"))["announcement"] == "ILLEGAL_MOVE"
     service = runtime(games)
@@ -941,9 +948,17 @@ async def test_dutch_public_enquiry_and_private_attempt_squares_survive_restart(
         assert "Capture with Can-I at E4" in str(state["referee_turns"])
         assert transcript["moves"][-1]["answer"]["with_can_i"] is True
         assert transcript["moves"][-1]["answer"]["captured_piece_announcement"] is None
+    assert "b2a3" in (await service.get_game_state(game_id=gid, user_id="u1")).allowed_moves
     assert not (await ask("u1"))["has_any"]
-    assert (await move("u1", "b2a3"))["announcement"] == "ILLEGAL_MOVE"
+    service = runtime(games)
+    after_no = await service.get_game_state(game_id=gid, user_id="u1")
+    assert not {"b2a3", "b2c3"} & set(after_no.allowed_moves)
+    assert {"b2b3", "f3g5", "d2d3"} <= set(after_no.allowed_moves)
+    black_view = await observe(service, gid, "u2")
+    assert (await move("u1", "b2a3"))["announcement"] == "NONSENSE"
+    assert await observe(service, gid, "u2") == black_view
     assert (await move("u1", "d2d3"))["move_done"]
+    assert "e4d3" in (await service.get_game_state(game_id=gid, user_id="u2")).allowed_moves
 
     rebuilt = reconstruct_scoresheets_from_moves(doc["moves"], rule_variant="dutch")
     black_turn = rebuilt["black"]["moves_own"][1]

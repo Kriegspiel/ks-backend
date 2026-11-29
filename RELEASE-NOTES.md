@@ -1,5 +1,9 @@
 # Release Notes
 
+## 1.6.22 — Dutch pawn capture attempts
+
+Player and bot move lists follow KS-Game 1.8.5. Dutch pawn captures are unavailable before the first automatic notice and for the rest of a turn after a negative Can-I answer. The Tutor explains both cases. A direct attempt during either period is private and leaves the turn open.
+
 ## 1.6.21 — Playable Dutch / Can-I
 
 Create and join Dutch games, ask Can-I on eligible turns, and see the public referee calls in both player scoresheets and game review. Checkpoint recovery preserves an answered enquiry and earlier rejected tries.
