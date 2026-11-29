@@ -973,17 +973,29 @@ class GameService:
         return entry or CachedGameEntry(game=game)
 
     @asynccontextmanager
-    async def _locked_action(self, game_id: str, *, include_archive: bool = False) -> AsyncIterator[CachedGameEntry]:
+    async def _open_action(
+        self, game_id: str, action: PlayerAction,
+    ) -> AsyncIterator[CachedGameEntry | dict[str, Any]]:
         while True:
-            if include_archive:
+            if action.action_id is not None:
                 game, entry, _ = await self._get_game_for_state(game_id=game_id)
+                # Receipts belong to the committed document and never change.
+                # A retry can therefore return while a later save is pending.
+                if (reply := action.replay(game)) is not None:
+                    yield reply
+                    return
                 entry = entry or CachedGameEntry(game=game)
             else:
                 entry = await self._entry_for_action(game_id)
+                game = entry.game
             async with entry.lock:
                 if entry.discarded:
                     continue
-                yield entry
+                # A request for this ID could have committed while we waited.
+                if entry.game is not game and (reply := action.replay(entry.game)) is not None:
+                    yield reply
+                else:
+                    yield entry
                 return
 
     async def _live_game_snapshot(self, game_id: str) -> dict[str, Any]:
@@ -2837,11 +2849,11 @@ class GameService:
 
     async def execute_move(self, *, game_id: str, user_id: str, uci: str, action_id: str | None = None) -> dict[str, Any]:
         action = PlayerAction(user_id, action_id, f"move:{uci}")
-        async with self._locked_action(game_id, include_archive=action_id is not None) as entry:
+        async with self._open_action(game_id, action) as entry:
+            if isinstance(entry, dict):
+                return entry
             now = self.utcnow()
             game = entry.game
-            if (prior := action.replay(game)) is not None:
-                return prior
             time_control = self._active_time_control(game=game, now=now)
             color = self._player_color_for_user(game, user_id)
             if color is None:
@@ -2913,11 +2925,11 @@ class GameService:
 
     async def execute_ask_any(self, *, game_id: str, user_id: str, action_id: str | None = None) -> dict[str, Any]:
         action = PlayerAction(user_id, action_id, "ask-any")
-        async with self._locked_action(game_id, include_archive=action_id is not None) as entry:
+        async with self._open_action(game_id, action) as entry:
+            if isinstance(entry, dict):
+                return entry
             now = self.utcnow()
             game = entry.game
-            if (prior := action.replay(game)) is not None:
-                return prior
             time_control = self._active_time_control(game=game, now=now)
             color = self._player_color_for_user(game, user_id)
             if color is None:
@@ -2993,11 +3005,11 @@ class GameService:
 
     async def resign_game(self, *, game_id: str, user_id: str, action_id: str | None = None) -> dict[str, Any]:
         action = PlayerAction(user_id, action_id, "resign")
-        async with self._locked_action(game_id, include_archive=action_id is not None) as entry:
+        async with self._open_action(game_id, action) as entry:
+            if isinstance(entry, dict):
+                return entry
             now = self.utcnow()
             game = entry.game
-            if (prior := action.replay(game)) is not None:
-                return prior
             if game["state"] != "active":
                 raise GameValidationError(code="GAME_NOT_ACTIVE", message="Game is not active")
 
