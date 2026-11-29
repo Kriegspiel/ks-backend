@@ -2,6 +2,7 @@
 import asyncio
 from copy import deepcopy
 from datetime import UTC, datetime, timedelta
+from unittest.mock import AsyncMock
 from uuid import uuid4
 
 import pytest
@@ -60,6 +61,40 @@ async def test_lost_move_reply_replays_after_opponent_plays_and_multiple_restart
         await resumed.execute_move(**{**action, "uci": "d2d4"})
     with pytest.raises(GameForbiddenError):
         await resumed.execute_move(**{**action, "user_id": "outsider"})
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("variant,pawn_move", [("wild16", "e7e6"), *((v, "e7e5") for v in VARIANTS)])
+async def test_start_restores_regular_views_before_serving_requests(variant, pawn_move, monkeypatch):
+    games = FakeGamesCollection()
+    doc = active_game_doc(rule_variant=variant)
+    other = active_game_doc(rule_variant=variant, white_role="bot", black_role="bot")
+    other["game_code"] = "BKT234"
+    games.docs.extend([doc, other])
+    gid = doc["game_code"]
+    old = runtime(games)
+    for user, move in (("u1", "e2e4"), ("u2", pawn_move), ("u1", "g1f3")):
+        assert (await old.execute_move(game_id=gid, user_id=user, uci=move))["move_done"]
+    if variant == "wild16" and pawn_move == "e7e5":
+        assert (await old.execute_move(game_id=gid, user_id="u2", uci="e5e4"))["announcement"] == "ILLEGAL_MOVE"
+    expected = [await observe(old, gid, user) for user in ("u1", "u2")]
+    saved = deepcopy(games.docs)
+
+    service = runtime(games)
+    await service.start()
+    try:
+        entry = service._cache[doc["_id"]]
+        assert not entry.dirty and not entry.state_projection_cache
+        assert other["_id"] not in service._cache
+        find = AsyncMock(wraps=games.find_one)
+        monkeypatch.setattr(games, "find_one", find)
+        assert [await observe(service, gid, user) for user in ("u1", "u2")] == expected
+        stream = await service.subscribe_game_events(game_id=gid, user_id="u1")
+        assert stream.queue.get_nowait()["move_number"] == 4
+        find.assert_not_awaited()
+    finally:
+        await service.shutdown()
+    assert games.docs == saved
 
 
 @pytest.mark.asyncio
