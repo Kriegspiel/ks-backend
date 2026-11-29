@@ -6,6 +6,8 @@ from unittest.mock import AsyncMock
 from uuid import uuid4
 
 import pytest
+from app.services.engine_adapter import _serialize_legacy_game_state, deserialize_game_state
+from app.services.engine_state_migration import canonicalize_game_document
 from app.services.game_service import GameConflictError, GameForbiddenError, GameService, GameValidationError
 from tests.test_game_service import FakeGamesCollection, active_game_doc
 
@@ -233,14 +235,19 @@ async def test_refresh_replays_lost_reply_without_waiting_for_private_save(pawn_
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("same_id", [True, False])
-async def test_waiting_move_checks_receipts_again_after_concurrent_commit(same_id, monkeypatch):
+@pytest.mark.parametrize("second_command", ["same_move", "new_move", "ask-any"])
+async def test_waiting_action_checks_receipts_again_after_concurrent_commit(second_command, monkeypatch):
     games = FakeGamesCollection()
     doc = active_game_doc()
     games.docs.append(doc)
     server = runtime(games)
     action = dict(game_id=doc["game_code"], user_id="u1", uci="e2e4", action_id=str(uuid4()))
-    next_action = action if same_id else {**action, "action_id": str(uuid4())}
+    if second_command == "same_move":
+        next_action = server.execute_move(**action)
+    elif second_command == "new_move":
+        next_action = server.execute_move(**{**action, "action_id": str(uuid4())})
+    else:
+        next_action = server.execute_ask_any(game_id=action["game_id"], user_id="u1", action_id=str(uuid4()))
     entered, release = asyncio.Event(), asyncio.Event()
     save = server._replace_game_if_current
 
@@ -253,19 +260,137 @@ async def test_waiting_move_checks_receipts_again_after_concurrent_commit(same_i
     first = asyncio.create_task(server.execute_move(**action))
     try:
         await asyncio.wait_for(entered.wait(), 2)
-        second = asyncio.create_task(server.execute_move(**next_action))
+        second = asyncio.create_task(next_action)
         await asyncio.sleep(0)
         assert not second.done()
     finally:
         release.set()
         original = await first
-    if same_id:
+    if second_command == "same_move":
         assert await second == original
     else:
         with pytest.raises(GameValidationError) as exc:
             await second
         assert exc.value.code == "NOT_YOUR_TURN"
     assert len(doc["moves"]) == len(doc["action_receipts"]) == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("command", ["move", "ask-any"])
+async def test_nonparticipants_cannot_act_in_a_waiting_game(command):
+    games = FakeGamesCollection()
+    doc = active_game_doc()
+    doc["state"] = "waiting"
+    games.docs.append(doc)
+    service = runtime(games)
+    args = dict(game_id=doc["game_code"], user_id="outsider")
+    request = service.execute_move(**args, uci="e2e4") if command == "move" else service.execute_ask_any(**args)
+    with pytest.raises(GameForbiddenError, match="Only participants can mutate"):
+        await request
+
+
+@pytest.mark.asyncio
+async def test_restored_wild16_state_counts_only_public_history_rows():
+    games = FakeGamesCollection()
+    doc = active_game_doc(rule_variant="wild16")
+    games.docs.append(doc)
+    gid = doc["game_code"]
+    original = runtime(games)
+    for user, move in (("u1", "e2e4"), ("u2", "e7e5"), ("u1", "g1f3")):
+        assert (await original.execute_move(game_id=gid, user_id=user, uci=move))["move_done"]
+    assert (await original.execute_move(game_id=gid, user_id="u2", uci="e5e4"))["announcement"] == "ILLEGAL_MOVE"
+    white_before = await observe(original, gid, "u1")
+    black_before = await observe(original, gid, "u2")
+
+    # The old raw row is retained internally alongside the exact own scoresheet.
+    doc["moves"].append({"ply": 4, "uci": "e5e4", "color": "black", "move_done": False, "announcement": "ILLEGAL_MOVE"})
+    restored = runtime(games)
+    assert await observe(restored, gid, "u1") == white_before
+    assert await observe(restored, gid, "u2") == black_before
+
+    assert (await restored.execute_move(game_id=gid, user_id="u2", uci="g8f6"))["move_done"]
+    assert len(doc["moves"]) == 5
+    for service in (restored, runtime(games)):
+        state, _, transcript = await observe(service, gid, "u1")
+        assert state["ply_count"] == len(transcript["moves"]) == 4
+
+
+@pytest.mark.asyncio
+async def test_old_wild16_scoresheets_reconstruct_private_attempt_for_its_owner_only():
+    games = FakeGamesCollection()
+    doc = active_game_doc(rule_variant="wild16")
+    games.docs.append(doc)
+    gid = doc["game_code"]
+    original = runtime(games)
+    for user, move in (("u1", "e2e4"), ("u2", "e7e5"), ("u1", "g1f3")):
+        assert (await original.execute_move(game_id=gid, user_id=user, uci=move))["move_done"]
+    assert (await original.execute_move(game_id=gid, user_id="u2", uci="e5e4"))["announcement"] == "ILLEGAL_MOVE"
+    native = [await observe(original, gid, user) for user in ("u1", "u2")]
+
+    doc["engine_state"] = _serialize_legacy_game_state(
+        deserialize_game_state(doc["engine_state"]), include_scoresheets=False,
+    )
+    # Older records can omit the actor and occupy an extra raw ply.
+    doc["moves"].append({"ply": 4, "uci": "e5e4", "move_done": False, "announcement": "ILLEGAL_MOVE"})
+    assert [await observe(runtime(games), gid, user) for user in ("u1", "u2")] == native
+
+    doc["engine_state"] = canonicalize_game_document(doc)
+    converted = runtime(games)
+    assert [await observe(converted, gid, user) for user in ("u1", "u2")] == native
+    assert (await converted.execute_move(game_id=gid, user_id="u2", uci="g8f6"))["move_done"]
+    views = [await observe(runtime(games), gid, user) for user in ("u1", "u2")]
+    assert views[0][0]["ply_count"] == views[1][0]["ply_count"] == 4
+    second_turn = next(turn for turn in views[1][0]["scoresheet"]["turns"] if turn["turn"] == 2)
+    assert second_turn["black"][-2]["kind"] == "illegal_move"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("command", ["move", "ask-any"])
+@pytest.mark.parametrize("opponent_move", ["e5e4", "g8f6"])
+async def test_out_of_turn_reply_uses_the_committed_turn_during_a_save(command, opponent_move, monkeypatch):
+    games = FakeGamesCollection()
+    doc = active_game_doc(rule_variant="wild16")
+    games.docs.append(doc)
+    server = runtime(games)
+    gid = doc["game_code"]
+    for user, move in (("u1", "e2e4"), ("u2", "e7e5"), ("u1", "g1f3")):
+        assert (await server.execute_move(game_id=gid, user_id=user, uci=move))["move_done"]
+    entered, release = asyncio.Event(), asyncio.Event()
+    save = server._replace_game_if_current
+
+    async def wait_for_disk(candidate, state, token):
+        entered.set()
+        await release.wait()
+        return await save(candidate, state, token)
+
+    monkeypatch.setattr(server, "_replace_game_if_current", wait_for_disk)
+    write = asyncio.create_task(server.execute_move(game_id=gid, user_id="u2", uci=opponent_move))
+    try:
+        await asyncio.wait_for(entered.wait(), 2)
+        args = dict(game_id=gid, user_id="u1", action_id=str(uuid4()))
+        retry = server.execute_move(**args, uci="b1c3") if command == "move" else server.execute_ask_any(**args)
+        with pytest.raises(GameValidationError) as exc:
+            await asyncio.wait_for(retry, 2)
+        assert exc.value.code == "NOT_YOUR_TURN"
+        assert doc["turn"] == "black"
+        assert not doc.get("action_receipts")
+    finally:
+        release.set()
+        outcome = await write
+    assert outcome["move_done"] == (opponent_move == "g8f6")
+
+
+@pytest.mark.asyncio
+async def test_out_of_turn_request_still_commits_an_expired_clock():
+    games = FakeGamesCollection()
+    doc = active_game_doc()
+    doc["time_control"].update(white_remaining=0, last_updated_at=NOW)
+    games.docs.append(doc)
+    service = runtime(games)
+    with pytest.raises(GameValidationError, match="Game timed out"):
+        await service.execute_move(game_id=doc["game_code"], user_id="u2", uci="e7e5")
+    assert doc["state"] == "completed"
+    assert doc["result"] == {"winner": "black", "reason": "timeout"}
 
 
 @pytest.mark.asyncio

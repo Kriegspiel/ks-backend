@@ -190,6 +190,7 @@ class CachedGameEntry:
     version: int = 0
     last_activity_at: datetime = field(default_factory=lambda: datetime.now(UTC))
     last_persisted_ply: int = 0
+    nonpublic_ply_count: int = 0
     flush_task: asyncio.Task[None] | None = None
     state_projection_cache: dict[PlayerColor, GameStateResponse] = field(default_factory=dict)
     discarded: bool = False
@@ -883,11 +884,15 @@ class GameService:
         entry = self._cache.get(game["_id"])
         if entry is None:
             game = deepcopy(game)
+            nonpublic_ply_count = 0
+            rule_variant = game.get("rule_variant", "berkeley_any")
             # Older records stored explicit nulls. Compact this owned copy once
             # so the next save also uses sparse records for moves already played.
             for move in game.get("moves", []):
                 if not isinstance(move, dict):
                     continue
+                if not self._should_store_public_history_entry(rule_variant=rule_variant, source=move):
+                    nonpublic_ply_count += 1
                 for key in OPTIONAL_MOVE_ANNOUNCEMENTS:
                     if key in move and move[key] is None:
                         del move[key]
@@ -898,6 +903,7 @@ class GameService:
                 version=0 if persisted else 1,
                 last_activity_at=self.utcnow(),
                 last_persisted_ply=self._ply_count(game) if persisted else 0,
+                nonpublic_ply_count=nonpublic_ply_count,
             )
             self._cache[game["_id"]] = entry
             if code := game.get("game_code"):
@@ -988,6 +994,18 @@ class GameService:
             else:
                 entry = await self._entry_for_action(game_id)
                 game = entry.game
+
+            if not entry.discarded and game.get("state") == "active" and action.command != "resign":
+                color = self._player_color_for_user(game, action.user_id)
+                if color is None:
+                    raise GameForbiddenError(code="FORBIDDEN", message="Only participants can mutate this game")
+                if game.get("turn") != color:
+                    # This answer uses only the committed turn. If the clock
+                    # expired, adjudicating the timeout still needs the writer.
+                    now = self.utcnow()
+                    time_control = self._active_time_control(game=game, now=now)
+                    if self._clock.check_timeout(time_control=time_control, now=now) is None:
+                        raise GameValidationError(code="NOT_YOUR_TURN", message="It is not your turn")
             async with entry.lock:
                 if entry.discarded:
                     continue
@@ -1828,7 +1846,7 @@ class GameService:
                 return stored_from_engine
         moves = game.get("moves", [])
         if moves:
-            return reconstruct_scoresheets_from_moves(moves)
+            return reconstruct_scoresheets_from_moves(moves, rule_variant=game.get("rule_variant"))
         if engine is not None:
             return serialize_engine_scoresheets(engine)
         return reconstruct_scoresheets_from_moves(moves)
@@ -2610,6 +2628,7 @@ class GameService:
         *,
         game: dict[str, Any],
         viewer_color: PlayerColor,
+        ply_count: int,
         time_control: dict[str, Any] | None,
         now: datetime,
     ) -> GameStateResponse:
@@ -2625,7 +2644,7 @@ class GameService:
             state=game["state"],
             turn=game.get("turn"),
             move_number=game.get("move_number", 1),
-            ply_count=self._ply_count(game),
+            ply_count=ply_count,
             llm_bot_tier=game.get("llm_bot_tier"),
             llm_bot_ply_limit=self._visible_llm_bot_ply_limit(game=game, viewer_color=viewer_color),
             llm_bot_turn_limit=self._visible_llm_bot_turn_limit(game=game, viewer_color=viewer_color),
@@ -2676,9 +2695,15 @@ class GameService:
     ) -> GameStateResponse:
         cached = entry.state_projection_cache.get(viewer_color) if entry is not None else None
         if cached is None:
+            ply_count = self._ply_count(game)
+            if entry is not None and game["state"] == "active":
+                # New writes append only public rows. The offset records
+                # hidden rows retained for recovery from older snapshots.
+                ply_count -= entry.nonpublic_ply_count
             cached = self._build_game_state_projection_response(
                 game=game,
                 viewer_color=viewer_color,
+                ply_count=ply_count,
                 time_control=time_control,
                 now=now,
             )

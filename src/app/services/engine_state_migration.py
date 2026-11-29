@@ -188,7 +188,7 @@ def _hydrate_scoresheets_from_moves_if_needed(*, game: dict[str, Any], engine: A
     if not isinstance(moves, list) or not moves:
         return
 
-    reconstructed = reconstruct_scoresheets_from_moves(moves)
+    reconstructed = reconstruct_scoresheets_from_moves(moves, rule_variant=game.get("rule_variant"))
     engine._whites_scoresheet = deserialize_scoresheet(reconstructed["white"], fallback_color="white")  # noqa: SLF001
     engine._blacks_scoresheet = deserialize_scoresheet(reconstructed["black"], fallback_color="black")  # noqa: SLF001
 

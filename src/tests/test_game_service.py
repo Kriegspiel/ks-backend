@@ -1177,7 +1177,7 @@ async def test_checkpoint_failure_reloads_after_reading_the_last_committed_view(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("view", ["state", "metadata"])
+@pytest.mark.parametrize("view", ["state", "metadata", "action"])
 async def test_read_reloads_an_entry_retired_during_cache_lookup(view):
     games = FakeGamesCollection()
     game = active_game_doc()
@@ -1191,16 +1191,24 @@ async def test_read_reloads_an_entry_retired_during_cache_lookup(view):
         async with entry.lock:
             await service._discard_entry_locked(entry)
 
-    read = service.get_game_state(game_id=gid, user_id="u2") if view == "state" else service.get_game(game_id=gid)
+    if view == "action":
+        request = service.execute_move(game_id=gid, user_id="u2", uci="e7e5")
+    elif view == "state":
+        request = service.get_game_state(game_id=gid, user_id="u2")
+    else:
+        request = service.get_game(game_id=gid)
     async with service._cache_lock:
-        waiting = asyncio.create_task(read)
+        waiting = asyncio.create_task(request)
         await asyncio.sleep(0)
         retiring = asyncio.create_task(discard())
         await asyncio.sleep(0)
         assert entry.discarded and entry.lock.locked()
     await retiring
     result = await asyncio.wait_for(waiting, 2)
-    assert (result.move_number, result.turn) == (2, "black")
+    if view == "action":
+        assert result["move_done"] and result["turn"] == "white"
+    else:
+        assert (result.move_number, result.turn) == (2, "black")
 
 
 @pytest.mark.asyncio
