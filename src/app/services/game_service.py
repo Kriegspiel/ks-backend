@@ -243,7 +243,9 @@ class GameService:
         self._shutdown = False
         await self._maybe_expire_waiting_games()
         await self._maybe_expire_pre_start_active_games()
-        await self._maybe_sweep_timeouts()
+        now = self.utcnow()
+        self._last_timeout_sweep_at = now
+        await self._sweep_timeouts(now=now, restore_regular_games=True)
         if self._flush_loop_task is None or self._flush_loop_task.done():
             self._flush_loop_task = asyncio.create_task(self._flush_loop(), name="game-service-flush-loop")
 
@@ -413,8 +415,8 @@ class GameService:
         async with self._cache_lock:
             cached_ids = set(self._cache.keys())
 
-        if hasattr(self._games, "find"):
-            cursor = self._games.find({"state": "active"})
+        if hasattr(self._checkpoints, "find"):
+            cursor = self._checkpoints.find({"state": "active"})
             docs: list[dict[str, Any]] = []
             async for doc in cursor:
                 if doc.get("_id") not in cached_ids:
@@ -427,7 +429,7 @@ class GameService:
 
         return []
 
-    async def _sweep_timeouts(self, *, now: datetime) -> None:
+    async def _sweep_timeouts(self, *, now: datetime, restore_regular_games: bool = False) -> None:
         async with self._cache_lock:
             cached_entries = list(self._cache.values())
 
@@ -462,6 +464,10 @@ class GameService:
                 await self._evict_cached_game(updated.get("_id"))
                 await self._publish_game_event(updated, event_type="game_changed")
                 logger.info("game_timeout_swept", game_id=str(updated.get("_id")))
+            elif restore_regular_games and self._is_human_involved_game(updated):
+                # Restore the serving cache before the first request. A private
+                # retry must not determine whether the opponent reconnects cold.
+                await self._prime_cache(updated, persisted=True)
 
     async def _should_flush_entry(self, entry: CachedGameEntry) -> bool:
         async with entry.lock:

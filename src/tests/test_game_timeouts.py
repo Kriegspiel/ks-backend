@@ -259,11 +259,12 @@ async def test_service_start_runs_timeout_sweep_immediately() -> None:
     service = GameService(FakeGamesCollection())
     calls = 0
 
-    async def fake_sweep() -> None:
+    async def fake_sweep(*, now: datetime, restore_regular_games: bool = False) -> None:
         nonlocal calls
+        assert restore_regular_games and now == service._last_timeout_sweep_at
         calls += 1
 
-    service._maybe_sweep_timeouts = fake_sweep  # type: ignore[method-assign]
+    service._sweep_timeouts = fake_sweep  # type: ignore[method-assign]
 
     await service.start()
     try:
