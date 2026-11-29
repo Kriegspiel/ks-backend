@@ -465,20 +465,30 @@ def serialize_engine_scoresheets(engine: Any) -> dict[str, dict[str, Any]]:
     }
 
 
-def reconstruct_scoresheets_from_moves(moves: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
+def reconstruct_scoresheets_from_moves(
+    moves: list[dict[str, Any]], *, rule_variant: str | None = None,
+) -> dict[str, dict[str, Any]]:
     white_own: list[list[dict[str, Any]]] = []
     white_opponent: list[list[dict[str, Any]]] = []
     black_own: list[list[dict[str, Any]]] = []
     black_opponent: list[list[dict[str, Any]]] = []
     last_move_number = 0
+    completed_plies = 0
+    wild16 = rule_variant == 'wild16'
 
     for index, move in enumerate(moves):
         ply = move.get('ply')
-        turn = (ply + 1) // 2 if isinstance(ply, int) and ply > 0 else (index // 2) + 1
+        if wild16:
+            # Private attempts may occupy rows in old records. They never
+            # advance the public turn, or the other player's scoresheet.
+            turn = (completed_plies // 2) + 1
+        else:
+            turn = (ply + 1) // 2 if isinstance(ply, int) and ply > 0 else (index // 2) + 1
         color = str(move.get('color') or '').lower()
         if color not in {'white', 'black'}:
-            color = 'white' if index % 2 == 0 else 'black'
+            color = 'white' if (completed_plies if wild16 else index) % 2 == 0 else 'black'
         last_move_number = max(last_move_number, turn)
+        move_done = bool(move.get('move_done', False))
 
         pair = {
             'question': {
@@ -497,7 +507,7 @@ def reconstruct_scoresheets_from_moves(moves: list[dict[str, Any]]) -> dict[str,
                 'next_turn_has_pawn_capture': move.get('next_turn_has_pawn_capture'),
                 'next_turn_pawn_try_squares': move.get('next_turn_pawn_try_squares'),
                 'checks': move.get('checks') if isinstance(move.get('checks'), list) else [],
-                'move_done': bool(move.get('move_done', False)),
+                'move_done': move_done,
             },
         }
         opponent_pair = {
@@ -506,20 +516,22 @@ def reconstruct_scoresheets_from_moves(moves: list[dict[str, Any]]) -> dict[str,
         }
 
         _append_turn_entry(white_own, turn, pair if color == 'white' else None)
-        _append_turn_entry(white_opponent, turn, opponent_pair if color == 'black' else None)
         _append_turn_entry(black_own, turn, pair if color == 'black' else None)
-        _append_turn_entry(black_opponent, turn, opponent_pair if color == 'white' else None)
+        if not wild16 or move_done:
+            _append_turn_entry(white_opponent, turn, opponent_pair if color == 'black' else None)
+            _append_turn_entry(black_opponent, turn, opponent_pair if color == 'white' else None)
+        completed_plies += move_done
 
     return {
         'white': {
             'color': 'white',
-            'last_move_number': last_move_number,
+            'last_move_number': max(len(white_own), len(white_opponent)) if wild16 else last_move_number,
             'moves_own': white_own,
             'moves_opponent': white_opponent,
         },
         'black': {
             'color': 'black',
-            'last_move_number': last_move_number,
+            'last_move_number': max(len(black_own), len(black_opponent)) if wild16 else last_move_number,
             'moves_own': black_own,
             'moves_opponent': black_opponent,
         },
