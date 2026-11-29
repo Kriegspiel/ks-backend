@@ -182,6 +182,93 @@ async def test_concurrent_workers_match_the_winning_receipt_and_keep_it_private(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("pawn_move", ["e7e6", "e7e5"])
+async def test_refresh_replays_lost_reply_without_waiting_for_private_save(pawn_move, monkeypatch):
+    games = FakeGamesCollection()
+    doc = active_game_doc(rule_variant="wild16")
+    games.docs.append(doc)
+    gid = doc["game_code"]
+    server = runtime(games)
+    assert (await server.execute_move(game_id=gid, user_id="u1", uci="e2e4"))["move_done"]
+    assert (await server.execute_move(game_id=gid, user_id="u2", uci=pawn_move))["move_done"]
+    action = dict(game_id=gid, user_id="u1", uci="g1f3", action_id=str(uuid4()))
+    saved = await server.execute_move(**action)
+    assert saved["move_done"]
+    revision = doc["play_checkpoint"]
+    events = await server.subscribe_game_events(game_id=gid, user_id="u1")
+    events.queue.get_nowait()
+
+    entered, release = asyncio.Event(), asyncio.Event()
+    save = server._replace_game_if_current
+
+    async def wait_for_disk(candidate, state, token):
+        entered.set()
+        await release.wait()
+        return await save(candidate, state, token)
+
+    monkeypatch.setattr(server, "_replace_game_if_current", wait_for_disk)
+    find = AsyncMock(wraps=games.find_one)
+    monkeypatch.setattr(games, "find_one", find)
+    private = None
+    if pawn_move == "e7e5":
+        private = asyncio.create_task(server.execute_move(game_id=gid, user_id="u2", uci="e5e4"))
+
+    try:
+        if private is not None:
+            await asyncio.wait_for(entered.wait(), 2)
+        assert await asyncio.wait_for(server.execute_move(**action), 2) == saved
+        state = await server.get_game_state(game_id=gid, user_id="u1")
+        assert (state.move_number, state.turn) == (4, "black")
+        assert doc["play_checkpoint"] == revision and events.queue.empty()
+        find.assert_not_awaited()
+    finally:
+        release.set()
+        if private is not None:
+            rejected = await private
+    if private is not None:
+        assert rejected["announcement"] == "ILLEGAL_MOVE"
+    assert (await server.execute_move(game_id=gid, user_id="u2", uci="g8f6"))["move_done"]
+    assert events.queue.get_nowait()["move_number"] == 5
+    assert events.queue.empty()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("same_id", [True, False])
+async def test_waiting_move_checks_receipts_again_after_concurrent_commit(same_id, monkeypatch):
+    games = FakeGamesCollection()
+    doc = active_game_doc()
+    games.docs.append(doc)
+    server = runtime(games)
+    action = dict(game_id=doc["game_code"], user_id="u1", uci="e2e4", action_id=str(uuid4()))
+    next_action = action if same_id else {**action, "action_id": str(uuid4())}
+    entered, release = asyncio.Event(), asyncio.Event()
+    save = server._replace_game_if_current
+
+    async def wait_for_disk(candidate, state, token):
+        entered.set()
+        await release.wait()
+        return await save(candidate, state, token)
+
+    monkeypatch.setattr(server, "_replace_game_if_current", wait_for_disk)
+    first = asyncio.create_task(server.execute_move(**action))
+    try:
+        await asyncio.wait_for(entered.wait(), 2)
+        second = asyncio.create_task(server.execute_move(**next_action))
+        await asyncio.sleep(0)
+        assert not second.done()
+    finally:
+        release.set()
+        original = await first
+    if same_id:
+        assert await second == original
+    else:
+        with pytest.raises(GameValidationError) as exc:
+            await second
+        assert exc.value.code == "NOT_YOUR_TURN"
+    assert len(doc["moves"]) == len(doc["action_receipts"]) == 1
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("command", ["private", "resign", "timeout"])
 async def test_readers_and_subscribers_cannot_see_a_staged_change(command, monkeypatch):
     games = FakeGamesCollection()
