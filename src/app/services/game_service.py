@@ -194,6 +194,7 @@ class CachedGameEntry:
     flush_task: asyncio.Task[None] | None = None
     state_projection_cache: dict[PlayerColor, GameStateResponse] = field(default_factory=dict)
     discarded: bool = False
+    unconfirmed_private_save: tuple[PlayerColor, ObjectId] | None = None
 
 
 @dataclass(frozen=True)
@@ -444,6 +445,14 @@ class GameService:
                 timeout = self._clock.check_timeout(time_control=time_control, now=now)
                 if timeout is None:
                     continue
+                if not await self._check_unconfirmed_private_save_locked(entry):
+                    continue
+                if entry.game is not game:
+                    game = entry.game
+                    time_control = self._active_time_control(game=game, now=now)
+                    timeout = self._clock.check_timeout(time_control=time_control, now=now)
+                    if timeout is None:
+                        continue
                 game = await self._commit_timeout_locked(entry, timeout, now=now, reason="timeout_sweep")
                 timed_out_cached_games.append(game)
 
@@ -576,7 +585,7 @@ class GameService:
         should_evict = False
         try:
             async with entry.lock:
-                if not entry.dirty:
+                if not entry.dirty or entry.unconfirmed_private_save is not None:
                     return
                 snapshot = self._persistable_game(entry.game)
                 version = entry.version
@@ -880,23 +889,28 @@ class GameService:
         entry.version += 1
         await self._evict_cached_game(entry.game["_id"], expected=entry)
 
+    @classmethod
+    def _prepare_loaded_game(cls, game: dict[str, Any]) -> tuple[dict[str, Any], int]:
+        game = deepcopy(game)
+        nonpublic_ply_count = 0
+        rule_variant = game.get("rule_variant", "berkeley_any")
+        # Compact the owned copy once and retain any older private rows
+        # needed to reconstruct the mover's scoresheet.
+        for move in game.get("moves", []):
+            if not isinstance(move, dict):
+                continue
+            if not cls._should_store_public_history_entry(rule_variant=rule_variant, source=move):
+                nonpublic_ply_count += 1
+            for key in OPTIONAL_MOVE_ANNOUNCEMENTS:
+                if key in move and move[key] is None:
+                    del move[key]
+        compact_stored_scoresheets(game.get("engine_state"))
+        return game, nonpublic_ply_count
+
     def _cache_entry_locked(self, game: dict[str, Any], *, persisted: bool) -> CachedGameEntry:
         entry = self._cache.get(game["_id"])
         if entry is None:
-            game = deepcopy(game)
-            nonpublic_ply_count = 0
-            rule_variant = game.get("rule_variant", "berkeley_any")
-            # Older records stored explicit nulls. Compact this owned copy once
-            # so the next save also uses sparse records for moves already played.
-            for move in game.get("moves", []):
-                if not isinstance(move, dict):
-                    continue
-                if not self._should_store_public_history_entry(rule_variant=rule_variant, source=move):
-                    nonpublic_ply_count += 1
-                for key in OPTIONAL_MOVE_ANNOUNCEMENTS:
-                    if key in move and move[key] is None:
-                        del move[key]
-            compact_stored_scoresheets(game.get("engine_state"))
+            game, nonpublic_ply_count = self._prepare_loaded_game(game)
             entry = CachedGameEntry(
                 game=game,
                 dirty=not persisted,
@@ -909,6 +923,27 @@ class GameService:
             if code := game.get("game_code"):
                 self._cached_codes[code] = game["_id"]
         return entry
+
+    async def _check_unconfirmed_private_save_locked(self, entry: CachedGameEntry) -> bool:
+        pending = entry.unconfirmed_private_save
+        if pending is None:
+            return True
+        color, attempted = pending
+        saved = await self._checkpoints.find_one({"_id": entry.game["_id"]})
+        if saved is None or saved.get("state") != "active":
+            await self._discard_entry_locked(entry)
+            return False
+        revision = saved.get("play_checkpoint")
+        if revision == entry.game.get("play_checkpoint"):
+            # A majority read may still precede the attempted replacement.
+            # Keep the marker until a newer revision or successful write.
+            return True
+        entry.game, entry.nonpublic_ply_count = self._prepare_loaded_game(saved)
+        self._mark_entry_dirty_locked(entry, now=self.utcnow(), only_color=color if revision == attempted else None)
+        entry.last_persisted_ply = self._ply_count(entry.game)
+        entry.dirty = False
+        entry.unconfirmed_private_save = None
+        return True
 
     async def _prime_cache(self, game: dict[str, Any], *, persisted: bool) -> CachedGameEntry:
         async with self._cache_lock:
@@ -1008,6 +1043,8 @@ class GameService:
                         raise GameValidationError(code="NOT_YOUR_TURN", message="It is not your turn")
             async with entry.lock:
                 if entry.discarded:
+                    continue
+                if not await self._check_unconfirmed_private_save_locked(entry):
                     continue
                 # A request for this ID could have committed while we waited.
                 if entry.game is not game and (reply := action.replay(entry.game)) is not None:
@@ -2724,6 +2761,10 @@ class GameService:
                 not entry.discarded
                 and game.get("state") == "active"
                 and self._is_human_involved_game(game)
+                and (
+                    entry.unconfirmed_private_save is None
+                    or self._player_color_for_user(game, user_id) != entry.unconfirmed_private_save[0]
+                )
                 and self._clock.check_timeout(time_control=time_control, now=now) is None
             ):
                 # There is no await from selecting the committed game through
@@ -2731,6 +2772,8 @@ class GameService:
                 break
             async with entry.lock:
                 if entry.discarded:
+                    continue
+                if not await self._check_unconfirmed_private_save_locked(entry):
                     continue
                 game = entry.game
                 time_control = self._active_time_control(game=game, now=now)
@@ -2815,13 +2858,23 @@ class GameService:
         durable = self._is_human_involved_game(game) or bool(game.get("action_receipts"))
         if durable:
             previous = entry.game.get("play_checkpoint")
-            game["play_checkpoint"] = ObjectId()
+            checkpoint = ObjectId()
+            game["play_checkpoint"] = checkpoint
             try:
-                if not await self._replace_game_if_current(game, "active", previous):
-                    raise GameConflictError(code="GAME_CHANGED", message="Game changed. Refresh the game.")
+                confirmed = await self._replace_game_if_current(game, "active", previous)
             except (Exception, asyncio.CancelledError):
-                await self._discard_entry_locked(entry)
+                if private_to is None:
+                    await self._discard_entry_locked(entry)
+                else:
+                    # The other seat's committed view survives either outcome
+                    # of this acknowledgement, including a lost reply.
+                    entry.unconfirmed_private_save = (private_to, checkpoint)
                 raise
+            if not confirmed:
+                if entry.unconfirmed_private_save is None:
+                    await self._discard_entry_locked(entry)
+                raise GameConflictError(code="GAME_CHANGED", message="Game changed. Refresh the game.")
+            entry.unconfirmed_private_save = None
 
         entry.game = game
         self._mark_entry_dirty_locked(entry, now=now, only_color=private_to)
