@@ -546,6 +546,27 @@ def _append_turn_entry(target: list[list[dict[str, Any]]], turn: int, value: dic
     target[turn - 1].append(value)
 
 
+def normalize_wild16_scoresheets(sheets: dict[str, dict[str, Any]]) -> dict[str, dict[str, Any]]:
+    rebuilt = {
+        color: {'color': color, 'moves_own': [], 'moves_opponent': [], 'last_move_number': 0}
+        for color in ('white', 'black')
+    }
+    for color, opponent in (('white', 'black'), ('black', 'white')):
+        turn_number = 1
+        for old_turn in sheets[color]['moves_own']:
+            for pair in old_turn:
+                _append_turn_entry(rebuilt[color]['moves_own'], turn_number, pair)
+                answer = pair['answer']
+                if not answer['move_done']:
+                    continue
+                announcement = {'question': {'question_type': pair['question']['question_type']}, 'answer': dict(answer)}
+                _append_turn_entry(rebuilt[opponent]['moves_opponent'], turn_number, announcement)
+                turn_number += 1
+    for sheet in rebuilt.values():
+        sheet['last_move_number'] = max(len(sheet['moves_own']), len(sheet['moves_opponent']))
+    return rebuilt
+
+
 def _normalize_scoresheet_entry(entry: dict[str, Any], *, perspective: Literal['own', 'opponent']) -> dict[str, Any] | None:
     if not isinstance(entry, dict):
         return None

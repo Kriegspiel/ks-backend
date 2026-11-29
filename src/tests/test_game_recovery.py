@@ -6,9 +6,12 @@ from unittest.mock import AsyncMock
 from uuid import uuid4
 
 import pytest
-from app.services.engine_adapter import _serialize_legacy_game_state, deserialize_game_state
+from app.services.engine_adapter import (
+    _serialize_legacy_game_state, deserialize_game_state, deserialize_scoresheet, serialize_game_state,
+)
 from app.services.engine_state_migration import canonicalize_game_document
 from app.services.game_service import GameConflictError, GameForbiddenError, GameNotFoundError, GameService, GameValidationError
+from app.services.state_projection import reconstruct_scoresheets_from_moves
 from tests.test_game_service import FakeGamesCollection, active_game_doc
 
 
@@ -345,6 +348,31 @@ async def test_old_wild16_scoresheets_reconstruct_private_attempt_for_its_owner_
 
 
 @pytest.mark.asyncio
+async def test_previously_converted_wild16_scoresheet_respects_private_attempts_and_turns():
+    games = FakeGamesCollection()
+    doc = active_game_doc(rule_variant="wild16")
+    games.docs.append(doc)
+    original = runtime(games)
+    gid = doc["game_code"]
+    for user, move in (("u1", "e2e4"), ("u2", "e7e5"), ("u1", "g1f3"), ("u2", "e5e4"), ("u2", "g8f6")):
+        await original.execute_move(game_id=gid, user_id=user, uci=move)
+    expected = [await observe(original, gid, user) for user in ("u1", "u2")]
+
+    old_moves = doc["moves"]
+    old_moves.insert(3, {"ply": 4, "uci": "e5e4", "color": "black", "move_done": False, "announcement": "ILLEGAL_MOVE"})
+    old_moves[4]["ply"] = 5
+    old_scores = reconstruct_scoresheets_from_moves(old_moves)
+    engine = deserialize_game_state(doc["engine_state"])
+    engine._whites_scoresheet = deserialize_scoresheet(old_scores["white"], fallback_color="white")
+    engine._blacks_scoresheet = deserialize_scoresheet(old_scores["black"], fallback_color="black")
+    doc["engine_state"] = serialize_game_state(engine)
+
+    restored = runtime(games)
+    assert [await observe(restored, gid, user) for user in ("u1", "u2")] == expected
+    assert len(doc["moves"]) == 5
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("command", ["move", "ask-any"])
 @pytest.mark.parametrize("opponent_move", ["e5e4", "g8f6"])
 async def test_out_of_turn_reply_uses_the_committed_turn_during_a_save(command, opponent_move, monkeypatch):
@@ -498,6 +526,7 @@ async def test_private_save_uncertainty_survives_a_read_of_the_old_majority_revi
     assert entry.game is old
     # Shutdown must never write this older snapshot back over the private save.
     entry.dirty = True
+    assert not server._should_flush_entry(entry)
     revision = doc["play_checkpoint"]
     await server.flush_all()
     recovered = await server.execute_move(**action)
@@ -547,6 +576,147 @@ async def test_unconfirmed_private_cache_can_reload_a_completed_game(monkeypatch
     assert state.state == "completed"
     assert doc["_id"] not in server._cache
     assert await server.execute_move(**action) == doc["action_receipts"][f"u2:{action['action_id']}"]["reply"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("first_also_due", [False, True])
+async def test_maintenance_keeps_serving_other_games_while_a_private_writer_is_busy(first_also_due, monkeypatch):
+    games = FakeGamesCollection()
+    first = active_game_doc(rule_variant="wild16")
+    games.docs.append(first)
+    server = runtime(games)
+    gid = first["game_code"]
+    for user, move in (("u1", "e2e4"), ("u2", "e7e5"), ("u1", "g1f3")):
+        assert (await server.execute_move(game_id=gid, user_id=user, uci=move))["move_done"]
+    until_first = first["time_control"]["black_remaining"]
+    sweep = NOW + timedelta(seconds=until_first if first_also_due else 5)
+    observers = []
+    for index, code in enumerate(("BTX234", "CTX234")):
+        other = active_game_doc()
+        other["game_code"] = code
+        other["time_control"].update(
+            white_remaining=(sweep - NOW).total_seconds() + index,
+            active_color="white", last_updated_at=NOW,
+        )
+        games.docs.append(other)
+        subscriber = await server.subscribe_game_events(game_id=code, user_id="u1")
+        subscriber.queue.get_nowait()
+        observers.append(subscriber)
+
+    entered, release = asyncio.Event(), asyncio.Event()
+    replace = server._replace_game_if_current
+
+    async def hold_first_save(candidate, state, revision):
+        if candidate["_id"] == first["_id"]:
+            entered.set()
+            await release.wait()
+        return await replace(candidate, state, revision)
+
+    monkeypatch.setattr(server, "_replace_game_if_current", hold_first_save)
+    write = asyncio.create_task(server.execute_move(game_id=gid, user_id="u2", uci="e5e4"))
+    try:
+        await asyncio.wait_for(entered.wait(), 2)
+        await asyncio.wait_for(server._flush_due_entries(), 2)
+        await asyncio.wait_for(server._expire_waiting_games(now=sweep), 2)
+        await asyncio.wait_for(server._expire_pre_start_active_games(now=sweep), 2)
+        await asyncio.wait_for(server._sweep_timeouts(now=sweep, wait_for_cached=False), 2)
+        assert (first["_id"] in server._timeout_tasks) == first_also_due
+        event = await asyncio.wait_for(observers[0].queue.get(), 2)
+        assert event["state"] == "completed"
+        assert observers[1].queue.empty()
+        await asyncio.wait_for(server._sweep_timeouts(now=sweep + timedelta(seconds=1), wait_for_cached=False), 2)
+        event = await asyncio.wait_for(observers[1].queue.get(), 2)
+        assert event["state"] == "completed"
+        assert not write.done()
+    finally:
+        release.set()
+        await write
+        await server._sweep_timeouts(now=sweep)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("resignation_succeeds", [True, False])
+async def test_queued_timeout_rechecks_after_an_earlier_writer(resignation_succeeds, monkeypatch):
+    games = FakeGamesCollection()
+    doc = active_game_doc()
+    doc["time_control"].update(white_remaining=3, active_color="white", last_updated_at=NOW)
+    games.docs.append(doc)
+    server = runtime(games)
+    gid = doc["game_code"]
+    entry = await server._entry_for_action(gid)
+    if not resignation_succeeds:
+        monkeypatch.setattr(server, "_replace_game_if_current", AsyncMock(side_effect=OSError("save failed")))
+    async with entry.lock:
+        first = asyncio.create_task(server.resign_game(game_id=gid, user_id="u1"))
+        await asyncio.sleep(0)
+        await server._sweep_timeouts(now=NOW + timedelta(seconds=3), wait_for_cached=False)
+        timeout = server._timeout_tasks[doc["_id"]]
+    if resignation_succeeds:
+        assert (await first)["result"]["reason"] == "resignation"
+    else:
+        with pytest.raises(OSError, match="save failed"):
+            await first
+    await timeout
+    assert not server._timeout_tasks
+    assert doc["state"] == ("completed" if resignation_succeeds else "active")
+
+
+@pytest.mark.asyncio
+async def test_sweep_can_recover_after_a_failed_cached_timeout(monkeypatch):
+    games = FakeGamesCollection()
+    doc = active_game_doc()
+    doc["time_control"].update(white_remaining=3, active_color="white", last_updated_at=NOW)
+    games.docs.append(doc)
+    server = runtime(games)
+    stream = await server.subscribe_game_events(game_id=doc["game_code"], user_id="u1")
+    stream.queue.get_nowait()
+    deadline = NOW + timedelta(seconds=3)
+    with monkeypatch.context() as interrupted:
+        interrupted.setattr(server, "_replace_game_if_current", AsyncMock(side_effect=OSError("first timeout failed")))
+        await server._sweep_timeouts(now=deadline)
+    assert doc["state"] == "completed" and not server._timeout_tasks
+    assert stream.queue.get_nowait()["state"] == "completed"
+    assert stream.queue.empty()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("pre_start", [False, True])
+async def test_game_expiration_rechecks_after_waiting_for_an_eligible_entry(pre_start):
+    games = FakeGamesCollection()
+    doc = active_game_doc()
+    doc["state"] = "active" if pre_start else "waiting"
+    doc["expires_at"] = NOW - timedelta(seconds=1)
+    doc["updated_at"] = NOW - timedelta(days=1)
+    doc["time_control"]["active_color"] = None
+    games.docs.append(doc)
+    server = runtime(games)
+    entry = await server._prime_cache(doc, persisted=True)
+    expire = server._expire_pre_start_active_games if pre_start else server._expire_waiting_games
+    async with entry.lock:
+        pending = asyncio.create_task(expire(now=NOW))
+        await asyncio.sleep(0)
+        doc["state"] = "completed"
+        entry.game = {**entry.game, "state": "completed"}
+    await pending
+    assert doc in games.docs
+
+
+@pytest.mark.asyncio
+async def test_shutdown_cancels_a_timeout_waiting_for_a_writer():
+    games = FakeGamesCollection()
+    doc = active_game_doc()
+    doc["time_control"].update(white_remaining=3, active_color="white", last_updated_at=NOW)
+    games.docs.append(doc)
+    server = runtime(games)
+    entry = await server._entry_for_action(doc["game_code"])
+    async with entry.lock:
+        await server._sweep_timeouts(now=NOW + timedelta(seconds=3), wait_for_cached=False)
+        timeout = server._timeout_tasks[doc["_id"]]
+        stopped = asyncio.create_task(server.shutdown())
+        await asyncio.sleep(0)
+    await stopped
+    assert timeout.cancelled() and not server._timeout_tasks
+    assert doc["state"] == "active"
 
 
 @pytest.mark.asyncio

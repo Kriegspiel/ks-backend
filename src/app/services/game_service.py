@@ -52,6 +52,7 @@ from app.services.engine_adapter import (
     compact_stored_scoresheets,
     create_new_game,
     deserialize_game_state,
+    deserialize_scoresheet,
     extract_stored_scoresheets,
     public_material_summary,
     public_reserve_summary,
@@ -71,6 +72,7 @@ from app.services.state_projection import (
     build_viewer_referee_log_from_turns,
     build_viewer_scoresheet,
     compute_possible_actions,
+    normalize_wild16_scoresheets,
     project_player_fen,
     public_check_directions,
     reconstruct_scoresheets_from_moves,
@@ -236,6 +238,7 @@ class GameService:
         self._event_subscribers: dict[ObjectId, dict[asyncio.Queue[dict[str, Any]], PlayerColor]] = {}
         self._event_lock = asyncio.Lock()
         self._flush_loop_task: asyncio.Task[None] | None = None
+        self._timeout_tasks: dict[ObjectId, asyncio.Task[None]] = {}
         self._shutdown = False
         self._last_timeout_sweep_at: datetime | None = None
         self._last_waiting_game_sweep_at: datetime | None = None
@@ -261,6 +264,11 @@ class GameService:
             except asyncio.CancelledError:
                 pass
             self._flush_loop_task = None
+        timeouts = tuple(self._timeout_tasks.values())
+        self._timeout_tasks.clear()
+        for task in timeouts:
+            task.cancel()
+        await asyncio.gather(*timeouts, return_exceptions=True)
         await self.flush_all()
 
     async def flush_all(self) -> None:
@@ -307,6 +315,8 @@ class GameService:
 
         expired_cached_ids: list[ObjectId] = []
         for game_id, entry in cached_entries:
+            if not self._is_waiting_game_expired(game=entry.game, now=now):
+                continue
             async with entry.lock:
                 game = entry.game
                 if not self._is_waiting_game_expired(game=game, now=now):
@@ -357,6 +367,8 @@ class GameService:
 
         expired_cached_games: list[dict[str, Any]] = []
         for game_id, entry in cached_entries:
+            if not self._is_pre_start_active_game_expired(game=entry.game, now=now):
+                continue
             async with entry.lock:
                 game = entry.game
                 if not self._is_pre_start_active_game_expired(game=game, now=now):
@@ -404,13 +416,13 @@ class GameService:
         if self._last_timeout_sweep_at is not None and now - self._last_timeout_sweep_at < TIMEOUT_SWEEP_INTERVAL:
             return
         self._last_timeout_sweep_at = now
-        await self._sweep_timeouts(now=now)
+        await self._sweep_timeouts(now=now, wait_for_cached=False)
 
     async def _flush_due_entries(self) -> None:
         async with self._cache_lock:
             entries = list(self._cache.values())
         for entry in entries:
-            if await self._should_flush_entry(entry):
+            if self._should_flush_entry(entry):
                 self._schedule_flush(entry, reason="background")
 
     async def _active_games_not_in_cache(self) -> list[dict[str, Any]]:
@@ -431,33 +443,45 @@ class GameService:
 
         return []
 
-    async def _sweep_timeouts(self, *, now: datetime, restore_regular_games: bool = False) -> None:
-        async with self._cache_lock:
-            cached_entries = list(self._cache.values())
-
-        timed_out_cached_games: list[dict[str, Any]] = []
-        for entry in cached_entries:
+    async def _adjudicate_cached_timeout(self, game_id: ObjectId, entry: CachedGameEntry, now: datetime) -> None:
+        try:
             async with entry.lock:
+                if entry.discarded or not await self._check_unconfirmed_private_save_locked(entry):
+                    return
                 game = entry.game
-                if entry.discarded or game.get("state") != "active":
-                    continue
+                if game.get("state") != "active":
+                    return
                 time_control = self._active_time_control(game=game, now=now)
                 timeout = self._clock.check_timeout(time_control=time_control, now=now)
                 if timeout is None:
-                    continue
-                if not await self._check_unconfirmed_private_save_locked(entry):
-                    continue
-                if entry.game is not game:
-                    game = entry.game
-                    time_control = self._active_time_control(game=game, now=now)
-                    timeout = self._clock.check_timeout(time_control=time_control, now=now)
-                    if timeout is None:
-                        continue
+                    return
                 game = await self._commit_timeout_locked(entry, timeout, now=now, reason="timeout_sweep")
-                timed_out_cached_games.append(game)
-
-        for game in timed_out_cached_games:
             await self._publish_game_event(game, event_type="game_changed")
+        except Exception as exc:
+            logger.warning("cached_game_timeout_failed", game_id=str(game_id), error=type(exc).__name__)
+        finally:
+            self._timeout_tasks.pop(game_id, None)
+
+    async def _sweep_timeouts(
+        self, *, now: datetime, restore_regular_games: bool = False, wait_for_cached: bool = True,
+    ) -> None:
+        async with self._cache_lock:
+            cached_entries = list(self._cache.items())
+
+        for game_id, entry in cached_entries:
+            game = entry.game
+            if entry.discarded or game.get("state") != "active" or game_id in self._timeout_tasks:
+                continue
+            time_control = self._active_time_control(game=game, now=now)
+            if self._clock.check_timeout(time_control=time_control, now=now) is None:
+                continue
+            # Each due game has one task. A busy writer never pauses the
+            # sweep or delivery of another game's timeout.
+            self._timeout_tasks[game_id] = asyncio.create_task(
+                self._adjudicate_cached_timeout(game_id, entry, now), name=f"game-timeout-{game_id}",
+            )
+        if wait_for_cached:
+            await asyncio.gather(*self._timeout_tasks.values())
 
         for game in await self._active_games_not_in_cache():
             try:
@@ -479,19 +503,18 @@ class GameService:
                 # retry must not determine whether the opponent reconnects cold.
                 await self._prime_cache(updated, persisted=True)
 
-    async def _should_flush_entry(self, entry: CachedGameEntry) -> bool:
-        async with entry.lock:
-            if not entry.dirty:
-                return False
-            game = entry.game
-            if game.get("state") == "completed":
-                return True
-            if self._is_human_involved_game(game):
-                return True
-            current_ply = self._ply_count(game)
-            if current_ply - entry.last_persisted_ply >= BOT_GAME_FLUSH_PLIES:
-                return True
-            return self.utcnow() - entry.last_activity_at >= BOT_GAME_IDLE_FLUSH
+    def _should_flush_entry(self, entry: CachedGameEntry) -> bool:
+        if not entry.dirty or entry.unconfirmed_private_save is not None:
+            return False
+        game = entry.game
+        if game.get("state") == "completed":
+            return True
+        if self._is_human_involved_game(game):
+            return True
+        current_ply = self._ply_count(game)
+        if current_ply - entry.last_persisted_ply >= BOT_GAME_FLUSH_PLIES:
+            return True
+        return self.utcnow() - entry.last_activity_at >= BOT_GAME_IDLE_FLUSH
 
     def _schedule_flush(self, entry: CachedGameEntry, *, reason: str) -> None:
         if entry.flush_task is not None and not entry.flush_task.done():
@@ -904,6 +927,18 @@ class GameService:
             for key in OPTIONAL_MOVE_ANNOUNCEMENTS:
                 if key in move and move[key] is None:
                     del move[key]
+        if rule_variant == "wild16" and nonpublic_ply_count and (payload := game.get("engine_state")):
+            # Older conversions could leave private entries in opponent
+            # scoresheets and use raw ply numbers for their turn groups.
+            engine = deserialize_game_state(payload)
+            sheets = serialize_engine_scoresheets(engine)
+            if any(sheet["moves_own"] for sheet in sheets.values()):
+                sheets = normalize_wild16_scoresheets(sheets)
+            else:
+                sheets = reconstruct_scoresheets_from_moves(game["moves"], rule_variant=rule_variant)
+            engine._whites_scoresheet = deserialize_scoresheet(sheets["white"], fallback_color="white")
+            engine._blacks_scoresheet = deserialize_scoresheet(sheets["black"], fallback_color="black")
+            game["engine_state"] = serialize_game_state(engine)
         compact_stored_scoresheets(game.get("engine_state"))
         return game, nonpublic_ply_count
 
