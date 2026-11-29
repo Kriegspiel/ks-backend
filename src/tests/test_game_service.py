@@ -3092,24 +3092,24 @@ async def test_background_flush_helpers_and_sweep_guards_cover_due_entry_paths(m
         last_persisted_ply=0,
     )
 
-    assert await service._should_flush_entry(entry) is False
+    assert service._should_flush_entry(entry) is False
     entry.dirty = True
     entry.game["state"] = "completed"
-    assert await service._should_flush_entry(entry) is True
+    assert service._should_flush_entry(entry) is True
     entry.game["state"] = "active"
     entry.game["white"]["role"] = "user"
-    assert await service._should_flush_entry(entry) is True
+    assert service._should_flush_entry(entry) is True
     entry.game["white"]["role"] = "bot"
     entry.game["moves"] = [{"ply": index + 1} for index in range(BOT_GAME_FLUSH_PLIES)]
-    assert await service._should_flush_entry(entry) is True
+    assert service._should_flush_entry(entry) is True
     entry.game["moves"] = []
     entry.last_activity_at = now - BOT_GAME_IDLE_FLUSH
-    assert await service._should_flush_entry(entry) is True
+    assert service._should_flush_entry(entry) is True
 
     flushed: list[str] = []
     service._cache[entry.game["_id"]] = entry
 
-    async def always_due(item: CachedGameEntry) -> bool:  # noqa: ARG001
+    def always_due(item: CachedGameEntry) -> bool:  # noqa: ARG001
         return True
 
     monkeypatch.setattr(service, "_should_flush_entry", always_due)
@@ -3122,7 +3122,8 @@ async def test_background_flush_helpers_and_sweep_guards_cover_due_entry_paths(m
     async def expire(*, now: datetime) -> None:
         sweep_calls.append(("expire", now))
 
-    async def sweep(*, now: datetime) -> None:
+    async def sweep(*, now: datetime, wait_for_cached: bool) -> None:
+        assert not wait_for_cached
         sweep_calls.append(("timeout", now))
 
     monkeypatch.setattr(service, "_expire_waiting_games", expire)
