@@ -8,7 +8,7 @@ from uuid import uuid4
 import pytest
 from app.services.engine_adapter import _serialize_legacy_game_state, deserialize_game_state
 from app.services.engine_state_migration import canonicalize_game_document
-from app.services.game_service import GameConflictError, GameForbiddenError, GameService, GameValidationError
+from app.services.game_service import GameConflictError, GameForbiddenError, GameNotFoundError, GameService, GameValidationError
 from tests.test_game_service import FakeGamesCollection, active_game_doc
 
 
@@ -391,6 +391,162 @@ async def test_out_of_turn_request_still_commits_an_expired_clock():
         await service.execute_move(game_id=doc["game_code"], user_id="u2", uci="e7e5")
     assert doc["state"] == "completed"
     assert doc["result"] == {"winner": "black", "reason": "timeout"}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("failure", ["before_write", "lost_ack", "cancelled"])
+async def test_private_save_failure_keeps_other_seats_committed_view(failure, monkeypatch):
+    games = FakeGamesCollection()
+    doc = active_game_doc(rule_variant="wild16")
+    games.docs.append(doc)
+    server = runtime(games)
+    gid = doc["game_code"]
+    for user, move in (("u1", "e2e4"), ("u2", "e7e5"), ("u1", "g1f3")):
+        assert (await server.execute_move(game_id=gid, user_id=user, uci=move))["move_done"]
+    white_before = await observe(server, gid, "u1")
+    black_before = await server.get_game_state(game_id=gid, user_id="u2")
+    entry = server._cache[doc["_id"]]
+    white_projection = entry.state_projection_cache["white"]
+    events = await server.subscribe_game_events(game_id=gid, user_id="u1")
+    events.queue.get_nowait()
+    action = dict(game_id=gid, user_id="u2", uci="e5e4", action_id=str(uuid4()))
+    entered, release = asyncio.Event(), asyncio.Event()
+    replace = server._replace_game_if_current
+
+    async def lose_acknowledgement(candidate, state, token):
+        if failure != "before_write":
+            assert await replace(candidate, state, token)
+        entered.set()
+        await release.wait()
+        raise OSError("private checkpoint confirmation failed")
+
+    monkeypatch.setattr(server, "_replace_game_if_current", lose_acknowledgement)
+    write = asyncio.create_task(server.execute_move(**action))
+    try:
+        await asyncio.wait_for(entered.wait(), 2)
+    finally:
+        if failure == "cancelled":
+            write.cancel()
+        release.set()
+        with pytest.raises(asyncio.CancelledError if failure == "cancelled" else OSError):
+            await write
+    monkeypatch.setattr(server, "_replace_game_if_current", replace)
+    assert server._cache[doc["_id"]] is entry and not entry.discarded
+    assert entry.unconfirmed_private_save is not None
+
+    find = AsyncMock(wraps=games.find_one)
+    monkeypatch.setattr(games, "find_one", find)
+    assert await observe(server, gid, "u1") == white_before
+    assert events.queue.empty()
+    find.assert_not_awaited()
+
+    if failure != "lost_ack":
+        black = await server.get_game_state(game_id=gid, user_id="u2")
+        assert ("e5e4" in black.allowed_moves) == (failure == "before_write")
+        if failure == "before_write":
+            assert black == black_before
+
+    stored = doc.get("action_receipts", {}).get(f"u2:{action['action_id']}")
+    reply = await server.execute_move(**action)
+    assert reply["announcement"] == "ILLEGAL_MOVE"
+    if stored is not None:
+        assert reply == stored["reply"]
+    assert len(doc["action_receipts"]) == 1
+    assert entry.unconfirmed_private_save is None
+    assert entry.state_projection_cache["white"] is white_projection
+    assert await observe(server, gid, "u1") == white_before
+    assert events.queue.empty()
+
+    assert (await server.execute_move(game_id=gid, user_id="u2", uci="g8f6"))["move_done"]
+    assert events.queue.get_nowait()["move_number"] == 5
+
+
+async def game_with_unconfirmed_private_save(monkeypatch):
+    games = FakeGamesCollection()
+    doc = active_game_doc(rule_variant="wild16")
+    games.docs.append(doc)
+    server = runtime(games)
+    gid = doc["game_code"]
+    for user, move in (("u1", "e2e4"), ("u2", "e7e5"), ("u1", "g1f3")):
+        assert (await server.execute_move(game_id=gid, user_id=user, uci=move))["move_done"]
+    action = dict(game_id=gid, user_id="u2", uci="e5e4", action_id=str(uuid4()))
+    replace = server._replace_game_if_current
+
+    async def write_without_acknowledgement(candidate, state, token):
+        assert await replace(candidate, state, token)
+        raise OSError("private acknowledgement lost")
+
+    with monkeypatch.context() as pending:
+        pending.setattr(server, "_replace_game_if_current", write_without_acknowledgement)
+        with pytest.raises(OSError, match="acknowledgement lost"):
+            await server.execute_move(**action)
+    return games, doc, server, action
+
+
+@pytest.mark.asyncio
+async def test_private_save_uncertainty_survives_a_read_of_the_old_majority_revision(monkeypatch):
+    games, doc, server, action = await game_with_unconfirmed_private_save(monkeypatch)
+    entry = server._cache[doc["_id"]]
+    old = entry.game
+    find = AsyncMock(wraps=games.find_one)
+    find.side_effect = [old]
+    with monkeypatch.context() as behind:
+        behind.setattr(games, "find_one", find)
+        with pytest.raises(GameConflictError, match="Game changed"):
+            await server.execute_move(game_id=action["game_id"], user_id="u2", uci="g8f6")
+    assert server._cache[doc["_id"]] is entry and entry.unconfirmed_private_save is not None
+    assert entry.game is old
+    # Shutdown must never write this older snapshot back over the private save.
+    entry.dirty = True
+    revision = doc["play_checkpoint"]
+    await server.flush_all()
+    recovered = await server.execute_move(**action)
+    assert recovered["announcement"] == "ILLEGAL_MOVE"
+    assert doc["play_checkpoint"] == revision
+    assert entry.unconfirmed_private_save is None and not entry.dirty
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("matching_deadline", [True, False])
+async def test_timeout_sweep_resolves_uncertain_private_state_before_adjudicating(matching_deadline, monkeypatch):
+    games, doc, server, action = await game_with_unconfirmed_private_save(monkeypatch)
+    # The resident and durable public clocks both say Black's time expires now.
+    deadline = NOW + timedelta(seconds=doc["time_control"]["black_remaining"])
+    if not matching_deadline:
+        earlier = runtime(games)
+        earlier.utcnow = lambda: deadline - timedelta(seconds=1)
+        assert (await earlier.execute_move(game_id=action["game_id"], user_id="u2", uci="g8f6"))["move_done"]
+    await server._sweep_timeouts(now=deadline)
+    assert doc["state"] == ("completed" if matching_deadline else "active")
+    assert await server.execute_move(**action) == doc["action_receipts"][f"u2:{action['action_id']}"]["reply"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("operation", ["state", "action", "timeout"])
+async def test_unconfirmed_private_cache_reloads_if_the_live_row_is_gone(operation, monkeypatch):
+    games, doc, server, action = await game_with_unconfirmed_private_save(monkeypatch)
+    games.docs.clear()
+    if operation == "timeout":
+        await server._sweep_timeouts(now=NOW + timedelta(hours=1))
+    else:
+        request = (
+            server.get_game_state(game_id=action["game_id"], user_id="u2")
+            if operation == "state" else server.execute_move(**action)
+        )
+        with pytest.raises(GameNotFoundError):
+            await request
+    assert doc["_id"] not in server._cache
+
+
+@pytest.mark.asyncio
+async def test_unconfirmed_private_cache_can_reload_a_completed_game(monkeypatch):
+    games, doc, server, action = await game_with_unconfirmed_private_save(monkeypatch)
+    other = runtime(games)
+    await other.resign_game(game_id=action["game_id"], user_id="u1")
+    state = await server.get_game_state(game_id=action["game_id"], user_id="u2")
+    assert state.state == "completed"
+    assert doc["_id"] not in server._cache
+    assert await server.execute_move(**action) == doc["action_receipts"][f"u2:{action['action_id']}"]["reply"]
 
 
 @pytest.mark.asyncio
