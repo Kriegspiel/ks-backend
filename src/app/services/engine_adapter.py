@@ -8,6 +8,7 @@ from kriegspiel import KriegspielGame
 from kriegspiel.berkeley import BerkeleyGame
 from kriegspiel.cincinnati import CincinnatiGame
 from kriegspiel.crazykrieg import CrazyKriegGame
+from kriegspiel.dutch import DutchGame
 from kriegspiel.english import EnglishGame
 from kriegspiel.move import (
     CapturedPieceAnnouncement,
@@ -19,9 +20,11 @@ from kriegspiel.move import (
     SpecialCaseAnnouncement,
 )
 from kriegspiel.rand import RandGame
+from kriegspiel.rulesets import CanIState
 from kriegspiel.serialization import (
     CINCINNATI_SERIALIZATION_SCHEMA_VERSION,
     CRAZYKRIEG_SERIALIZATION_SCHEMA_VERSION,
+    ENGLISH_SERIALIZATION_SCHEMA_VERSION,
     PREVIOUS_SERIALIZATION_SCHEMA_VERSION,
     RAND_SERIALIZATION_SCHEMA_VERSION,
     SERIALIZATION_SCHEMA_VERSION as CANONICAL_ENGINE_STATE_SCHEMA_VERSION,
@@ -32,13 +35,15 @@ from kriegspiel.serialization import (
 from kriegspiel.wild16 import Wild16Game
 
 PlayerColor = Literal["white", "black"]
-RuleVariant = Literal["berkeley", "berkeley_any", "cincinnati", "wild16", "rand", "english", "crazykrieg"]
-SUPPORTED_RULE_VARIANTS = frozenset({"berkeley", "berkeley_any", "cincinnati", "wild16", "rand", "english", "crazykrieg"})
+RuleVariant = Literal["berkeley", "berkeley_any", "cincinnati", "wild16", "rand", "english", "dutch", "crazykrieg"]
+SUPPORTED_RULE_VARIANTS = frozenset({"berkeley", "berkeley_any", "cincinnati", "wild16", "rand", "english", "dutch", "crazykrieg"})
 
 _OPTIONAL_SCORESHEET_ANNOUNCEMENTS = (
     "capture_at_square",
     "captured_piece_announcement",
     "dropped_piece_announcement",
+    "can_i_notice",
+    "with_can_i",
     "en_passant_announced",
     "promotion_announced",
     "next_turn_pawn_tries",
@@ -58,6 +63,7 @@ SUPPORTED_CANONICAL_ENGINE_STATE_SCHEMA_VERSIONS = frozenset(
         CINCINNATI_SERIALIZATION_SCHEMA_VERSION,
         RAND_SERIALIZATION_SCHEMA_VERSION,
         CRAZYKRIEG_SERIALIZATION_SCHEMA_VERSION,
+        ENGLISH_SERIALIZATION_SCHEMA_VERSION,
         CANONICAL_ENGINE_STATE_SCHEMA_VERSION,
     }
 )
@@ -80,6 +86,8 @@ def create_new_game(*, any_rule: bool | None = None, rule_variant: RuleVariant |
         return RandGame()
     if rule_variant == "english":
         return EnglishGame()
+    if rule_variant == "dutch":
+        return DutchGame()
     if rule_variant == "crazykrieg":
         return CrazyKriegGame()
     raise ValueError(f"Unsupported rule variant: {rule_variant}")
@@ -301,6 +309,8 @@ def _serialize_legacy_game_state(
         "move_stack": [move.uci() for move in game._board.move_stack],  # noqa: SLF001
         "possible_to_ask": serialized_moves,
     }
+    if game.can_i_state is not None:
+        payload["can_i_state"] = game.can_i_state.value
     if include_scoresheets:
         payload["white_scoresheet"] = serialize_scoresheet(getattr(game, "_whites_scoresheet", None))  # noqa: SLF001
         payload["black_scoresheet"] = serialize_scoresheet(getattr(game, "_blacks_scoresheet", None))  # noqa: SLF001
@@ -323,6 +333,8 @@ def _deserialize_legacy_game_state(payload: dict[str, Any]) -> KriegspielGame:
         raise ValueError("Serialized move_stack does not match board_fen")
 
     game._board = board  # noqa: SLF001
+    if game.can_i_state is not None:
+        game._can_i_state = CanIState(payload["can_i_state"])
     game._must_use_pawns = bool(payload.get("must_use_pawns", False))  # noqa: SLF001
     game._game_over = bool(payload.get("game_over", False))  # noqa: SLF001
     game._possible_to_ask = [_deserialize_ks_move(item) for item in payload.get("possible_to_ask", [])]  # noqa: SLF001
@@ -378,6 +390,8 @@ def _answer_payload(game: KriegspielGame, answer: Any) -> dict[str, Any]:
         "dropped_piece_announcement": (
             dropped_piece.name if isinstance(dropped_piece, CapturedPieceAnnouncement) else None
         ),
+        **({"with_can_i": True} if answer.with_can_i else {}),
+        **({"can_i_notice": answer.can_i_notice} if answer.can_i_notice else {}),
         "en_passant_announced": True if getattr(answer, "en_passant_announced", False) else None,
         "promotion_announced": True if answer.promotion_announced else None,
         "next_turn_pawn_tries": answer.next_turn_pawn_tries,
@@ -500,6 +514,8 @@ def _serialize_answer(answer: Any) -> dict[str, Any]:
         "dropped_piece_announcement": (
             answer.dropped_piece_announcement.name if answer.dropped_piece_announcement is not None else None
         ),
+        **({"with_can_i": True} if answer.with_can_i else {}),
+        **({"can_i_notice": answer.can_i_notice} if answer.can_i_notice else {}),
         "en_passant_announced": True if getattr(answer, "en_passant_announced", False) else None,
         "promotion_announced": True if answer.promotion_announced else None,
         "next_turn_pawn_tries": answer.next_turn_pawn_tries,
@@ -528,6 +544,9 @@ def _deserialize_answer(payload: Any) -> KriegspielAnswer:
     promotion_announced = data.get("promotion_announced")
     if isinstance(promotion_announced, bool):
         kwargs["promotion_announced"] = promotion_announced
+    for field in ("with_can_i", "can_i_notice"):
+        if data.get(field) is not None:
+            kwargs[field] = data[field]
     en_passant_announced = data.get("en_passant_announced")
     if isinstance(en_passant_announced, bool):
         kwargs["en_passant_announced"] = en_passant_announced

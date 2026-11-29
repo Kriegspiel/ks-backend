@@ -123,7 +123,7 @@ def test_create_game_request_defaults() -> None:
     assert req.time_control == "rapid"
 
 
-@pytest.mark.parametrize("rule_variant", ["berkeley", "berkeley_any", "cincinnati", "wild16", "rand", "english", "crazykrieg"])
+@pytest.mark.parametrize("rule_variant", ["berkeley", "berkeley_any", "cincinnati", "wild16", "rand", "english", "dutch", "crazykrieg"])
 def test_create_game_request_accepts_supported_rule_variants(rule_variant: str) -> None:
     req = CreateGameRequest(rule_variant=rule_variant)
 

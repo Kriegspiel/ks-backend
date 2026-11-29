@@ -1,5 +1,9 @@
 # Release Notes
 
+## 1.6.21 — Playable Dutch / Can-I
+
+Create and join Dutch games, ask Can-I on eligible turns, and see the public referee calls in both player scoresheets and game review. Checkpoint recovery preserves an answered enquiry and earlier rejected tries.
+
 ## 1.6.14
 
 - Regular games journal player-visible changes, including private rejected tries, before publication. Move, pawn-question and resignation requests accept an optional Idempotency-Key UUID and replay their saved reply across restarts.

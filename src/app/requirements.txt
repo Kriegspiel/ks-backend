@@ -5,7 +5,7 @@ pydantic==2.14.2
 pydantic-settings==2.16.2
 bcrypt==4.3.0
 python-jose[cryptography]==3.5.0
-kriegspiel @ git+https://github.com/Kriegspiel/ks-game.git@94bf0dae2cf1c1d18295ee991c7d3cba516b7407
+kriegspiel @ git+https://github.com/Kriegspiel/ks-game.git@8da72af3b02728d67fc26a73f8723dceb6671f5d
 structlog==24.2.0
 sentry-sdk[fastapi]>=2.0.0,<3
 python-multipart==0.0.22

@@ -797,3 +797,7 @@ def test_all_tutor_routes_are_fil_only_and_have_no_legacy_endpoints(service):
     assert get_tutor_service(SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace(tutor_service=service)))) is service
     with pytest.raises(TutorError):
         get_tutor_service(SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace())))
+
+
+def test_dutch_tutor_explains_optional_moves_after_can_i():
+    assert any("either answer allows any move" in line for line in rules("dutch")["principles"])
