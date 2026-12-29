@@ -1,6 +1,6 @@
 # Release Notes
 
-## 1.6.23 — Live spectators
+## 1.7.0 — Live spectators
 
 Both players control who can watch each active game. The server checks consent, individual approvals and the shared link on every watch request. Spectators can follow all three board perspectives and public referee calls. Player views stay private. Bots can opt in to following their human opponent’s choices.
 
