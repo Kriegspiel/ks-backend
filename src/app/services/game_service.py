@@ -11,6 +11,7 @@ from types import SimpleNamespace
 from typing import Any, Literal
 from weakref import WeakValueDictionary
 
+from fastapi import HTTPException
 from bson import ObjectId
 import chess
 from pymongo import ReturnDocument
@@ -40,6 +41,8 @@ from app.models.game import (
 from app.services.archive_turn_counts import archive_count_fields
 from app.services.bot_service import BotService
 from app.services.clock_service import ClockService
+from app.models.spectators import Controls, Decision, Listing, Notice, Position, Preference, Watch
+from app.services.spectators import Audience, WAIT_SECONDS, change_policy, effective, listing
 from app.services.code_generator import generate_game_code
 from app.services.game_usage_stats import (
     LlmUsageReport,
@@ -54,6 +57,8 @@ from app.services.engine_adapter import (
     deserialize_game_state,
     deserialize_scoresheet,
     extract_stored_scoresheets,
+    full_fen,
+    visible_fen,
     public_material_summary,
     public_reserve_summary,
     serialize_game_state,
@@ -77,8 +82,9 @@ from app.services.state_projection import (
     public_check_directions,
     reconstruct_scoresheets_from_moves,
     serialize_engine_scoresheets,
+    spectator_calls,
 )
-from app.models.user import normalize_user_stats_payload
+from app.models.user import UserModel, normalize_user_stats_payload
 
 PlayerColor = Literal["white", "black"]
 logger = structlog.get_logger("app.game")
@@ -198,6 +204,7 @@ class CachedGameEntry:
     flush_task: asyncio.Task[None] | None = None
     state_projection_cache: dict[PlayerColor, GameStateResponse] = field(default_factory=dict)
     discarded: bool = False
+    audience: Audience = field(default_factory=Audience)
     unconfirmed_private_save: tuple[PlayerColor, ObjectId] | None = None
 
 
@@ -598,6 +605,8 @@ class GameService:
         game_id = game.get("_id")
         if not isinstance(game_id, ObjectId):
             return
+        if only_color is None and (entry := self._cache.get(game_id)):
+            entry.audience.notify()
         event = self._game_event_payload(game, event_type=event_type)
         async with self._event_lock:
             subscribers = self._event_subscribers.get(game_id, {})
@@ -909,6 +918,7 @@ class GameService:
                     return
             self._cache.pop(game_id, None)
             if entry is not None:
+                entry.audience.notify()
                 self._cached_codes.pop(entry.game.get("game_code", ""), None)
             if signal := self._read_evictions.pop(game_id, None):
                 signal.set()
@@ -1275,6 +1285,7 @@ class GameService:
 
         archive_doc = deepcopy(finalized)
         archive_doc.pop("stats_recording_started_at", None)
+        archive_doc.pop("spectators", None)
         archive_doc.update(archive_count_fields(archive_doc))
         await self._upsert_archive(archive_doc, session=session)
         archived = await self._find_archived_game_by_id(archive_doc["_id"], session=session)
@@ -2669,6 +2680,95 @@ class GameService:
         game = await self._get_live_or_archived_game_document(game_id=game_id)
         return await self._to_metadata(game)
 
+    def _spectatable(self, game: dict[str, Any]) -> bool:
+        now = self.utcnow()
+        return (
+            game["state"] == "active"
+            and not self._is_pre_start_active_game_expired(game=game, now=now)
+            and self._clock.check_timeout(time_control=self._active_time_control(game=game, now=now), now=now) is None
+        )
+
+    async def public_games(self) -> list[Listing]:
+        query = {"state": "active", "spectators.white": "public", "spectators.black": "public"}
+        # A list query can span a restriction or completion. Recheck the current
+        # committed game instead of copying names from a stale database row.
+        result = []
+        async for row in self._checkpoints.find(query, {"_id": 1}):
+            try:
+                game, _ = await self._get_game_for_runtime(game_id=str(row["_id"]))
+            except GameNotFoundError:
+                continue
+            if self._spectatable(game) and effective(game.get("spectators", {})) == "public":
+                result.append(listing(game))
+        return result
+
+    async def spectator_controls(self, game_id: str, user: UserModel) -> Controls:
+        game, entry = await self._get_game_for_runtime(game_id=game_id)
+        if not entry or game["state"] != "active" or not self._player_color_for_user(game, user.id):
+            raise HTTPException(403, "Only active players can manage spectators.")
+        return entry.audience.controls(game.get("spectators", {}))
+
+    async def update_spectators(
+        self, game_id: str, user: UserModel, change: Preference | Decision | None,
+    ) -> Controls | Notice:
+        entry = await self._entry_for_action(game_id)
+        async with entry.lock:
+            if entry.discarded or not self._spectatable(entry.game) or not await self._check_unconfirmed_private_save_locked(entry):
+                raise HTTPException(409, "The game has changed. Refresh the game.")
+            game = entry.game
+            color = self._player_color_for_user(game, user.id)
+            follows = False
+            if color and user.role != "bot":
+                opponent = game["black" if color == "white" else "white"]
+                if opponent.get("role") == "bot":
+                    bot = await self._find_user_doc(opponent["user_id"])
+                    follows = ((bot or {}).get("bot_profile") or {}).get("follow_human_spectators", False)
+            policy = deepcopy(game.get("spectators", {}))
+            change_policy(policy, color, change, user, follows)
+            if policy == game.get("spectators"):
+                return entry.audience.controls(policy) if color else Notice(status="pending")
+            # Preserve clock anchors, move counters and private scoresheets.
+            await self._commit_game_change_locked(entry, {**game, "spectators": policy}, now=self.utcnow())
+            entry.audience.notify()
+            if color:
+                return entry.audience.controls(policy)
+            return Notice(status="pending")
+
+    async def watch(self, game_id: str, user: UserModel | None, watch: Watch) -> Position | Notice:
+        try:
+            game, entry = await self._get_game_for_runtime(game_id=game_id)
+        except GameNotFoundError:
+            return Notice(status="ended")
+        if not entry or not self._spectatable(game):
+            return Notice(status="ended")
+        if user and self._player_color_for_user(game, user.id):
+            return Notice(status="participant")
+        status = entry.audience.admit(game.get("spectators", {}), user, watch)
+        if status != "live":
+            return Notice(status=status)
+
+        # Long polls only signal a refresh. The next request reauthenticates
+        # before reading a new position, even if a session expired while waiting.
+        cursor = str(self._ply_count(game) - entry.nonpublic_ply_count)
+        if watch.cursor == cursor:
+            try:
+                await asyncio.wait_for(entry.audience.changed.wait(), timeout=WAIT_SECONDS)
+            except TimeoutError:
+                return Notice(status="unchanged")
+            return Notice(status="refresh")
+        moves = [
+            move for move in game["moves"]
+            if self._should_store_public_history_entry(rule_variant=game["rule_variant"], source=move)
+        ]
+        now = self.utcnow()
+        engine = self._load_or_bootstrap_engine(game)
+        return Position(
+            **listing(game).model_dump(), turn=game["turn"], move_number=game["move_number"], cursor=cursor,
+            clock=self._clock.response_clock(time_control=self._active_time_control(game=game, now=now), now=now),
+            boards={"full": full_fen(engine), "white": visible_fen(engine, "white"), "black": visible_fen(engine, "black")},
+            calls=spectator_calls(moves),
+        )
+
     async def get_game_public_status(self, *, game_id: str) -> dict[str, str]:
         game = await self._get_live_or_archived_game_document(game_id=game_id)
         return {"game_code": str(game.get("game_code", "")).strip().upper(), "state": game["state"]}
@@ -2902,7 +3002,7 @@ class GameService:
     ) -> None:
         # Until the journal acknowledges this replacement, even lock-free readers
         # (lobby and SSE handshakes) must see the preceding, immutable document.
-        durable = self._is_human_involved_game(game) or bool(game.get("action_receipts"))
+        durable = self._is_human_involved_game(game) or bool(game.get("action_receipts")) or "spectators" in game
         if durable:
             previous = entry.game.get("play_checkpoint")
             checkpoint = ObjectId()
