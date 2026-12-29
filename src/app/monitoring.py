@@ -17,10 +17,14 @@ SENSITIVE_REQUEST_HEADERS = {
 }
 
 
-def _redact_sensitive_request_headers(event: dict[str, Any]) -> dict[str, Any]:
+def _redact_sensitive_request_data(event: dict[str, Any]) -> dict[str, Any]:
     request = event.get("request")
     if not isinstance(request, dict):
         return event
+
+    # Spectator links are bearer credentials, carried in the watch body.
+    if str(request.get("url", "")).partition("?")[0].rstrip("/").endswith("/watch"):
+        request.pop("data", None)
 
     headers = request.get("headers")
     if not isinstance(headers, dict):
@@ -33,7 +37,7 @@ def _redact_sensitive_request_headers(event: dict[str, Any]) -> dict[str, Any]:
 
 
 def before_send(event: dict[str, Any], hint: dict[str, Any]) -> dict[str, Any] | None:
-    return _redact_sensitive_request_headers(event)
+    return _redact_sensitive_request_data(event)
 
 
 def configure_sentry(settings: Settings) -> bool:

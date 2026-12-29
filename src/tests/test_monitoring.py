@@ -63,6 +63,12 @@ def test_before_send_redacts_sensitive_request_headers() -> None:
     }
 
 
+def test_before_send_excludes_credentials_from_spectator_requests() -> None:
+    url = "https://example.org/game/ABC/watch"
+    event = {"request": {"url": url, "data": {"link": "secret"}}}
+    assert monitoring.before_send(event, {}) == {"request": {"url": url}}
+
+
 def test_before_send_ignores_events_without_request_header_dicts() -> None:
     no_request = {"message": "hello"}
     non_dict_request = {"request": "bad"}

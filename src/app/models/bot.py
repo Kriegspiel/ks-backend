@@ -56,6 +56,7 @@ class BotModelAvailability(BaseModel):
 
 
 class BotProfile(BaseModel):
+    follow_human_spectators: bool = False
     model_config = ConfigDict(extra="forbid")
 
     display_name: str
@@ -139,6 +140,7 @@ class BotUsageReportResponse(BaseModel):
 
 
 class BotProfileSyncRequest(BaseModel):
+    follow_human_spectators: bool | None = None
     model_config = ConfigDict(str_strip_whitespace=True, extra="forbid")
 
     username: str | None = Field(default=None, min_length=1, max_length=33, pattern=BOT_USERNAME_PATTERN)

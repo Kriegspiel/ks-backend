@@ -1,5 +1,9 @@
 # Release Notes
 
+## 1.6.23 — Live spectators
+
+Both players control who can watch each active game. The server checks consent, individual approvals and the shared link on every watch request. Spectators can follow all three board perspectives and public referee calls. Player views stay private. Bots can opt in to following their human opponent’s choices.
+
 ## 1.6.22 — Dutch pawn capture attempts
 
 Player and bot move lists follow KS-Game 1.8.5. Dutch pawn captures are unavailable before the first automatic notice and for the rest of a turn after a negative Can-I answer. The Tutor explains both cases. A direct attempt during either period is private and leaves the turn open.

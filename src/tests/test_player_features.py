@@ -259,9 +259,9 @@ def _fake_authenticated_user(user_id: str = "507f1f77bcf86cd799439011") -> UserM
     )
 
 
-def test_existing_profile_returns_expected_payload() -> None:
+def test_existing_profile_returns_expected_payload(monkeypatch) -> None:
     app, db, _ = _build_app_and_db()
-    dependencies.get_db = lambda: db
+    monkeypatch.setattr(dependencies, "get_db", lambda: db)
 
     with TestClient(app, raise_server_exceptions=False) as client:
         profile = client.get("/api/user/playerone")
@@ -275,9 +275,9 @@ def test_existing_profile_returns_expected_payload() -> None:
     assert body["stats"]["games_played"] == 8
 
 
-def test_missing_profile_returns_404() -> None:
+def test_missing_profile_returns_404(monkeypatch) -> None:
     app, db, _ = _build_app_and_db()
-    dependencies.get_db = lambda: db
+    monkeypatch.setattr(dependencies, "get_db", lambda: db)
 
     with TestClient(app, raise_server_exceptions=False) as client:
         missing = client.get("/api/user/missing")
@@ -285,9 +285,9 @@ def test_missing_profile_returns_404() -> None:
     assert missing.status_code == 404
 
 
-def test_history_paginates_with_deterministic_order() -> None:
+def test_history_paginates_with_deterministic_order(monkeypatch) -> None:
     app, db, _ = _build_app_and_db()
-    dependencies.get_db = lambda: db
+    monkeypatch.setattr(dependencies, "get_db", lambda: db)
 
     with TestClient(app, raise_server_exceptions=False) as client:
         page = client.get("/api/user/playerone/games?page=1&per_page=1")
@@ -299,9 +299,9 @@ def test_history_paginates_with_deterministic_order() -> None:
     assert body["games"][0]["game_id"] == "664b2ca7f7f86cd799439011"
 
 
-def test_history_out_of_range_returns_empty_with_stable_total() -> None:
+def test_history_out_of_range_returns_empty_with_stable_total(monkeypatch) -> None:
     app, db, _ = _build_app_and_db()
-    dependencies.get_db = lambda: db
+    monkeypatch.setattr(dependencies, "get_db", lambda: db)
 
     with TestClient(app, raise_server_exceptions=False) as client:
         out = client.get("/api/user/playerone/games?page=9&per_page=20")
@@ -311,9 +311,9 @@ def test_history_out_of_range_returns_empty_with_stable_total() -> None:
     assert out.json()["pagination"]["total"] == 2
 
 
-def test_history_filters_before_paginating_and_returns_filter_options() -> None:
+def test_history_filters_before_paginating_and_returns_filter_options(monkeypatch) -> None:
     app, db, _ = _build_app_and_db()
-    dependencies.get_db = lambda: db
+    monkeypatch.setattr(dependencies, "get_db", lambda: db)
 
     with TestClient(app, raise_server_exceptions=False) as client:
         filtered = client.get("/api/user/playerone/games?page=1&per_page=100&result=win")
@@ -325,9 +325,9 @@ def test_history_filters_before_paginating_and_returns_filter_options() -> None:
     assert {option["value"] for option in body["filter_options"]["result"]} == {"win", "loss"}
 
 
-def test_history_accepts_large_pages_but_leaderboard_stays_capped_at_100() -> None:
+def test_history_accepts_large_pages_but_leaderboard_stays_capped_at_100(monkeypatch) -> None:
     app, db, _ = _build_app_and_db()
-    dependencies.get_db = lambda: db
+    monkeypatch.setattr(dependencies, "get_db", lambda: db)
 
     with TestClient(app, raise_server_exceptions=False) as client:
         history = client.get("/api/user/playerone/games?page=1&per_page=10000")
@@ -338,9 +338,9 @@ def test_history_accepts_large_pages_but_leaderboard_stays_capped_at_100() -> No
     assert leaderboard.status_code == 422
 
 
-def test_history_per_page_above_10000_rejected() -> None:
+def test_history_per_page_above_10000_rejected(monkeypatch) -> None:
     app, db, _ = _build_app_and_db()
-    dependencies.get_db = lambda: db
+    monkeypatch.setattr(dependencies, "get_db", lambda: db)
 
     with TestClient(app, raise_server_exceptions=False) as client:
         history = client.get("/api/user/playerone/games?page=1&per_page=10001")
@@ -348,9 +348,9 @@ def test_history_per_page_above_10000_rejected() -> None:
     assert history.status_code == 422
 
 
-def test_leaderboard_orders_by_elo_and_filters_min_games() -> None:
+def test_leaderboard_orders_by_elo_and_filters_min_games(monkeypatch) -> None:
     app, db, _ = _build_app_and_db()
-    dependencies.get_db = lambda: db
+    monkeypatch.setattr(dependencies, "get_db", lambda: db)
 
     with TestClient(app, raise_server_exceptions=False) as client:
         leaderboard = client.get("/api/leaderboard?page=1&per_page=20")
@@ -366,9 +366,9 @@ def test_leaderboard_orders_by_elo_and_filters_min_games() -> None:
     assert players[3]["is_bot"] is True
 
 
-def test_leaderboard_sorts_filters_and_returns_filter_options() -> None:
+def test_leaderboard_sorts_filters_and_returns_filter_options(monkeypatch) -> None:
     app, db, _ = _build_app_and_db()
-    dependencies.get_db = lambda: db
+    monkeypatch.setattr(dependencies, "get_db", lambda: db)
 
     with TestClient(app, raise_server_exceptions=False) as client:
         leaderboard = client.get("/api/leaderboard?sort=games&dir=asc&type=bot&include_filter_options=false")
@@ -389,9 +389,9 @@ def test_leaderboard_sorts_filters_and_returns_filter_options() -> None:
     assert "guest_adolf_adams" not in {option["value"] for option in facets["username"]}
 
 
-def test_settings_patch_requires_authentication() -> None:
+def test_settings_patch_requires_authentication(monkeypatch) -> None:
     app, db, _ = _build_app_and_db()
-    dependencies.get_db = lambda: db
+    monkeypatch.setattr(dependencies, "get_db", lambda: db)
 
     with TestClient(app, raise_server_exceptions=False) as client:
         unauth = client.patch("/api/user/settings", json={"board_theme": "dark"})
@@ -399,9 +399,9 @@ def test_settings_patch_requires_authentication() -> None:
     assert unauth.status_code == 401
 
 
-def test_settings_patch_persists_with_authenticated_user() -> None:
+def test_settings_patch_persists_with_authenticated_user(monkeypatch) -> None:
     app, db, user_id = _build_app_and_db()
-    dependencies.get_db = lambda: db
+    monkeypatch.setattr(dependencies, "get_db", lambda: db)
     app.dependency_overrides[dependencies.get_current_user] = lambda: _fake_authenticated_user(user_id)
 
     with TestClient(app, raise_server_exceptions=False) as client:
@@ -420,9 +420,9 @@ def test_settings_patch_persists_with_authenticated_user() -> None:
     assert "ignored" not in stored["settings"]
 
 
-def test_completed_game_moves_transcript_returns_expected_shape() -> None:
+def test_completed_game_moves_transcript_returns_expected_shape(monkeypatch) -> None:
     app, db, user_id = _build_app_and_db()
-    dependencies.get_db = lambda: db
+    monkeypatch.setattr(dependencies, "get_db", lambda: db)
     app.dependency_overrides[dependencies.get_current_user] = lambda: _fake_authenticated_user(user_id)
 
     stub_service = type("StubService", (), {})()

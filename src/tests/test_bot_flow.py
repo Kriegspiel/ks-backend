@@ -1956,13 +1956,13 @@ async def test_bot_registration_marks_e2e_bots_unlisted() -> None:
     assert user.bot_profile.listed is False
 
 
-def test_bot_registration_route_returns_api_token() -> None:
+def test_bot_registration_route_returns_api_token(monkeypatch) -> None:
     app = create_app(Settings(ENVIRONMENT="testing"))
     users = FakeUsersCollection()
 
     from app.routers import auth as auth_router_module
 
-    auth_router_module.require_db = lambda: type("Db", (), {"users": users})()
+    monkeypatch.setattr(auth_router_module, "require_db", lambda: type("Db", (), {"users": users})())
 
     with TestClient(app) as client:
         registered = client.post(
@@ -1980,13 +1980,13 @@ def test_bot_registration_route_returns_api_token() -> None:
     assert registered.json()["owner_email"] == "owner@example.com"
 
 
-def test_bot_registration_route_requires_owner_email() -> None:
+def test_bot_registration_route_requires_owner_email(monkeypatch) -> None:
     app = create_app(Settings(ENVIRONMENT="testing"))
     users = FakeUsersCollection()
 
     from app.routers import auth as auth_router_module
 
-    auth_router_module.require_db = lambda: type("Db", (), {"users": users})()
+    monkeypatch.setattr(auth_router_module, "require_db", lambda: type("Db", (), {"users": users})())
 
     with TestClient(app) as client:
         registered = client.post(
@@ -2226,7 +2226,7 @@ def test_bot_service_supported_rule_variants_fallbacks_cover_randobotany() -> No
     ]
 
 
-def test_bot_router_uses_db_users_and_lists_bots() -> None:
+def test_bot_router_uses_db_users_and_lists_bots(monkeypatch) -> None:
     app = create_app(Settings(ENVIRONMENT="testing"))
     users = FakeUsersCollection()
     users.docs.append(
@@ -2247,7 +2247,7 @@ def test_bot_router_uses_db_users_and_lists_bots() -> None:
 
     from app.routers import bot as bot_router_module
 
-    bot_router_module.get_db = lambda: type("Db", (), {"users": users})()
+    monkeypatch.setattr(bot_router_module, "get_db", lambda: type("Db", (), {"users": users})())
     service = bot_router_module.get_bot_service()
     assert service._users is users  # noqa: SLF001
 
@@ -2259,7 +2259,7 @@ def test_bot_router_uses_db_users_and_lists_bots() -> None:
     assert response.json()["bots"][0]["username"] == "randobot"
 
 
-def test_bot_router_records_model_availability_for_authenticated_bot() -> None:
+def test_bot_router_records_model_availability_for_authenticated_bot(monkeypatch) -> None:
     app = create_app(Settings(ENVIRONMENT="testing"))
     users = FakeUsersCollection()
     bot_id = ObjectId()
@@ -2276,7 +2276,7 @@ def test_bot_router_records_model_availability_for_authenticated_bot() -> None:
 
     from app.routers import bot as bot_router_module
 
-    bot_router_module.get_db = lambda: type("Db", (), {"users": users})()
+    monkeypatch.setattr(bot_router_module, "get_db", lambda: type("Db", (), {"users": users})())
     app.dependency_overrides[bot_router_module.get_current_user] = lambda: type(
         "User", (), {"id": str(bot_id), "role": "bot"}
     )()
@@ -2293,7 +2293,7 @@ def test_bot_router_records_model_availability_for_authenticated_bot() -> None:
     assert users.docs[0]["bot_profile"]["model_availability"]["ready"] is False
 
 
-def test_bot_router_syncs_supported_rule_variants_for_authenticated_bot() -> None:
+def test_bot_router_syncs_supported_rule_variants_for_authenticated_bot(monkeypatch) -> None:
     app = create_app(Settings(ENVIRONMENT="testing"))
     users = FakeUsersCollection()
     bot_id = ObjectId()
@@ -2315,7 +2315,7 @@ def test_bot_router_syncs_supported_rule_variants_for_authenticated_bot() -> Non
 
     from app.routers import bot as bot_router_module
 
-    bot_router_module.get_db = lambda: type("Db", (), {"users": users})()
+    monkeypatch.setattr(bot_router_module, "get_db", lambda: type("Db", (), {"users": users})())
     app.dependency_overrides[bot_router_module.get_current_user] = lambda: type(
         "User", (), {"id": str(bot_id), "role": "bot"}
     )()
@@ -2338,13 +2338,13 @@ def test_bot_router_syncs_supported_rule_variants_for_authenticated_bot() -> Non
     assert users.docs[0]["bot_profile"]["supported_rule_variants"] == ["berkeley", "berkeley_any", "wild16"]
 
 
-def test_bot_router_profile_sync_rejects_non_bot_user() -> None:
+def test_bot_router_profile_sync_rejects_non_bot_user(monkeypatch) -> None:
     app = create_app(Settings(ENVIRONMENT="testing"))
     users = FakeUsersCollection()
 
     from app.routers import bot as bot_router_module
 
-    bot_router_module.get_db = lambda: type("Db", (), {"users": users})()
+    monkeypatch.setattr(bot_router_module, "get_db", lambda: type("Db", (), {"users": users})())
     app.dependency_overrides[bot_router_module.get_current_user] = lambda: type("User", (), {"id": "user-1", "role": "user"})()
 
     with TestClient(app) as client:

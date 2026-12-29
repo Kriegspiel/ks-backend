@@ -7,7 +7,9 @@ from uuid import UUID
 from fastapi import APIRouter, Depends, Header, Query, Request, Response, status
 from fastapi.responses import JSONResponse, StreamingResponse
 from app.db import get_db
-from app.dependencies import get_current_user
+from app.dependencies import get_current_user, get_session_service
+from app.services.session_service import SessionService
+from app.models.spectators import Controls, Decision, Listing, Notice, Position, Preference, Watch
 from app.llm_bot_policy import GPT_SOL_AGENT_USERNAME
 from app.models.game import (
     AgentActiveGameMetadataResponse,
@@ -335,3 +337,55 @@ async def delete_waiting_game(
         return Response(status_code=status.HTTP_204_NO_CONTENT)
     except GameServiceError as exc:
         return _map_game_error(exc)
+
+
+@router.get("/public/live", response_model=list[Listing])
+async def public_games(response: Response, service: GameService = Depends(get_game_service)):
+    response.headers["Cache-Control"] = "no-store"
+    return await service.public_games()
+
+
+@router.get("/{game_id}/spectators", response_model=Controls)
+async def spectator_controls(
+    game_id: str, response: Response, user: UserModel = Depends(get_current_user), service: GameService = Depends(get_game_service)
+):
+    response.headers["Cache-Control"] = "private, no-store"
+    try:
+        return await service.spectator_controls(game_id, user)
+    except GameServiceError as exc:
+        return _map_game_error(exc)
+
+
+@router.post("/{game_id}/spectators", response_model=Controls)
+async def update_spectators(
+    game_id: str, payload: Preference | Decision, response: Response,
+    user: UserModel = Depends(get_current_user), service: GameService = Depends(get_game_service)
+):
+    response.headers["Cache-Control"] = "private, no-store"
+    try:
+        return await service.update_spectators(game_id, user, payload)
+    except GameServiceError as exc:
+        return _map_game_error(exc)
+
+
+@router.post("/{game_id}/watch/request", response_model=Notice)
+async def request_approval(
+    game_id: str, user: UserModel = Depends(get_current_user), service: GameService = Depends(get_game_service)
+):
+    try:
+        return await service.update_spectators(game_id, user, None)
+    except GameServiceError as exc:
+        return _map_game_error(exc)
+
+
+@router.post("/{game_id}/watch", response_model=Position | Notice)
+async def watch_game(
+    game_id: str, payload: Watch, request: Request, response: Response,
+    sessions: SessionService = Depends(get_session_service), service: GameService = Depends(get_game_service),
+):
+    """Pass the private link in the body. Send the last cursor to wait for a public update."""
+    response.headers["Cache-Control"] = "private, no-store"
+    user = None
+    if request.cookies.get(SessionService.COOKIE_NAME) or request.headers.get("authorization"):
+        user = await get_current_user(request, sessions)
+    return await service.watch(game_id, user, payload)

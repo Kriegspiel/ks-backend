@@ -95,6 +95,7 @@ async def sync_bot_profile(
 
     try:
         updated = await bot_service.sync_supported_rule_variants(
+            follow_human_spectators=payload.follow_human_spectators,
             user_id=user.id,
             supported_rule_variants=payload.supported_rule_variants,
             username=payload.username,

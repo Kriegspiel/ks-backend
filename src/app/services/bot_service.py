@@ -258,6 +258,7 @@ class BotService:
         display_name: str | None = None,
         description: str | None = None,
         author_note: str | None = None,
+        follow_human_spectators: bool | None = None,
     ) -> dict[str, Any] | None:
         current = await self._find_active_bot(user_id)
         if current is None:
@@ -276,6 +277,8 @@ class BotService:
         changes: dict[str, Any] = {
             "updated_at": now,
         }
+        if follow_human_spectators is not None:
+            changes["bot_profile.follow_human_spectators"] = follow_human_spectators
         if supported_rule_variants is not None:
             changes["bot_profile.supported_rule_variants"] = list(supported_rule_variants)
         if author_note is not None:

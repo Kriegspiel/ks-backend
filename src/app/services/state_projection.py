@@ -637,3 +637,15 @@ def _scoresheet_answer_texts(answer: dict[str, Any]) -> list[str]:
     if answer.get('promotion_announced') is True:
         texts.append('Promotion')
     return [text for text in texts if text]
+
+
+def spectator_calls(moves):
+    """Use only public answers, without questions, retries or move coordinates."""
+    calls = []
+    for move in moves:
+        color = move["color"]
+        if messages := _move_messages(move):
+            calls.append({"color": color, "messages": messages})
+        if notice := _move_next_turn_message(move):
+            calls.append({"color": "black" if color == "white" else "white", "messages": [notice]})
+    return calls
