@@ -17,6 +17,7 @@ class Settings(BaseSettings):
     SENTRY_TRACES_SAMPLE_RATE: float = 0.0
     SENTRY_SEND_DEFAULT_PII: bool = False
     TECH_REPORT_USERNAMES: str = "fil"
+    ARENA_CREATION_ENABLED: bool = True
     TUTOR_ENABLED: bool = False
     TUTOR_BETA_USER_IDS: str = ""
     TUTOR_CREDENTIALS_PATH: str = ""

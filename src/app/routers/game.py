@@ -64,7 +64,7 @@ def _map_game_error(exc: GameServiceError) -> JSONResponse:
     if isinstance(exc, GameNotFoundError):
         return _error_response(status_code=status.HTTP_404_NOT_FOUND, code=exc.code, message=str(exc))
     if isinstance(exc, GameConflictError):
-        return _error_response(status_code=status.HTTP_409_CONFLICT, code=exc.code, message=str(exc))
+        return _error_response(status_code=status.HTTP_409_CONFLICT, code=exc.code, message=str(exc), details=exc.details)
     if isinstance(exc, GameForbiddenError):
         return _error_response(status_code=status.HTTP_403_FORBIDDEN, code=exc.code, message=str(exc))
     if isinstance(exc, GameValidationError):
@@ -238,6 +238,8 @@ async def get_my_active_games(
     game_service: GameService = Depends(get_game_service),
 ) -> Any:
     try:
+        if user.role == "bot" and getattr(game_service, "tournaments", None):
+            game_service.tournaments.discover(user.id)
         include_opponent_id = user.role == "bot" and user.username == GPT_SOL_AGENT_USERNAME
         games = await game_service.get_my_active_games(user_id=user.id, limit=limit, include_opponent_id=include_opponent_id)
         return MyActiveGamesResponse(games=games)

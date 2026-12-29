@@ -327,12 +327,12 @@ async def test_join_game_transitions_waiting_to_active_and_assigns_opposite_colo
     assert saved["state"] == "active"
     assert saved["white"]["user_id"] == "u2"
     assert saved["black"]["user_id"] == "u1"
-    assert saved["time_control"]["active_color"] is None
+    assert saved["time_control"]["active_color"] == "white"
     assert "white_scoresheet" not in saved
 
 
 @pytest.mark.asyncio
-async def test_bot_game_clock_waits_for_white_first_move() -> None:
+async def test_bot_game_clock_starts_on_seating() -> None:
     bot_id = ObjectId()
     games = FakeGamesCollection()
     users = FakeUsersCollection()
@@ -346,7 +346,7 @@ async def test_bot_game_clock_waits_for_white_first_move() -> None:
     )
 
     assert response.state == "active"
-    assert games.docs[0]["time_control"]["active_color"] is None
+    assert games.docs[0]["time_control"]["active_color"] == "white"
 
 
 @pytest.mark.asyncio

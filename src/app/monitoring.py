@@ -14,6 +14,7 @@ SENSITIVE_REQUEST_HEADERS = {
     "proxy-authorization",
     "set-cookie",
     "x-bot-registration-key",
+    "x-tournament-invitation",
 }
 
 
