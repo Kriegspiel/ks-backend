@@ -40,7 +40,7 @@ from app.models.game import (
 )
 from app.services.archive_turn_counts import archive_count_fields
 from app.services.bot_service import BotService
-from app.services.clock_service import ClockService
+from app.services.clock_service import ClockService, Receipts
 from app.models.spectators import Controls, Decision, Listing, Notice, Position, Preference, Watch
 from app.services.spectators import Audience, WAIT_SECONDS, change_policy, effective, listing
 from app.services.code_generator import generate_game_code
@@ -155,7 +155,10 @@ class GameNotFoundError(GameServiceError):
 
 
 class GameConflictError(GameServiceError):
-    pass
+
+    def __init__(self, *, code: str, message: str, details: dict[str, Any] | None = None):
+        super().__init__(code=code, message=message)
+        self.details = details
 
 
 class GameForbiddenError(GameServiceError):
@@ -239,6 +242,8 @@ class GameService:
         self._site_origin = site_origin.rstrip("/")
         self._rng = rng
         self._clock = ClockService()
+        self.receipts = Receipts()
+        self.tournaments: Any = None
         self._cache: dict[ObjectId, CachedGameEntry] = {}
         self._cached_codes: dict[str, ObjectId] = {}
         self._cache_lock = asyncio.Lock()
@@ -461,7 +466,7 @@ class GameService:
                 if game.get("state") != "active":
                     return
                 time_control = self._active_time_control(game=game, now=now)
-                timeout = self._clock.check_timeout(time_control=time_control, now=now)
+                timeout = self._clock.check_timeout(time_control=time_control, now=self.receipts.cutoff(game, now))
                 if timeout is None:
                     return
                 game = await self._commit_timeout_locked(entry, timeout, now=now, reason="timeout_sweep")
@@ -471,9 +476,8 @@ class GameService:
         finally:
             self._timeout_tasks.pop(game_id, None)
 
-    async def _sweep_timeouts(
-        self, *, now: datetime, restore_regular_games: bool = False, wait_for_cached: bool = True,
-    ) -> None:
+    async def schedule_due_clocks(self, now: datetime) -> None:
+        """Dispatch each expired clock independently without polling Mongo for every move."""
         async with self._cache_lock:
             cached_entries = list(self._cache.items())
 
@@ -482,13 +486,22 @@ class GameService:
             if entry.discarded or game.get("state") != "active" or game_id in self._timeout_tasks:
                 continue
             time_control = self._active_time_control(game=game, now=now)
-            if self._clock.check_timeout(time_control=time_control, now=now) is None:
+            if self._clock.check_timeout(time_control=time_control, now=self.receipts.cutoff(game, now)) is None:
                 continue
             # Each due game has one task. A busy writer never pauses the
             # sweep or delivery of another game's timeout.
             self._timeout_tasks[game_id] = asyncio.create_task(
                 self._adjudicate_cached_timeout(game_id, entry, now), name=f"game-timeout-{game_id}",
             )
+
+    async def _sweep_timeouts(
+        self,
+        *,
+        now: datetime,
+        restore_regular_games: bool = False,
+        wait_for_cached: bool = True,
+    ) -> None:
+        await self.schedule_due_clocks(now)
         if wait_for_cached:
             await asyncio.gather(*self._timeout_tasks.values())
 
@@ -507,7 +520,11 @@ class GameService:
                 await self._evict_cached_game(updated.get("_id"))
                 await self._publish_game_event(updated, event_type="game_changed")
                 logger.info("game_timeout_swept", game_id=str(updated.get("_id")))
-            elif restore_regular_games and self._is_human_involved_game(updated):
+            elif restore_regular_games and (
+                self._is_human_involved_game(updated)
+                or "tournament_id" in updated
+                or "opening_deadline" in (updated.get("time_control") or {})
+            ):
                 # Restore the serving cache before the first request. A private
                 # retry must not determine whether the opponent reconnects cold.
                 await self._prime_cache(updated, persisted=True)
@@ -1091,7 +1108,7 @@ class GameService:
                     # expired, adjudicating the timeout still needs the writer.
                     now = self.utcnow()
                     time_control = self._active_time_control(game=game, now=now)
-                    if self._clock.check_timeout(time_control=time_control, now=now) is None:
+                    if self._clock.check_timeout(time_control=time_control, now=self.receipts.cutoff(game, now)) is None:
                         raise GameValidationError(code="NOT_YOUR_TURN", message="It is not your turn")
             async with entry.lock:
                 if entry.discarded:
@@ -1152,7 +1169,7 @@ class GameService:
         )
         game["state"] = "completed"
         game["turn"] = None
-        game["result"] = {"winner": timeout["winner"], "reason": "timeout"}
+        game["result"] = {"winner": timeout["winner"], "reason": timeout.get("reason", "timeout")}
         game["time_control"] = time_control
         game["updated_at"] = now
         return game
@@ -1375,6 +1392,11 @@ class GameService:
         return finalized
 
     async def _finalize_completed_game_in_session(self, game: dict[str, Any], *, session: Any | None = None) -> dict[str, Any]:
+        if (game.get("result") or {}).get("reason") == "opening":
+            if self.tournaments:
+                await self.tournaments.discard_game(game, session)
+            await self._delete_completed_live_game_document(game_id=game["_id"], session=session)
+            return game
         if game.get("stats_recorded_at"):
             await self._archive_completed_game_and_delete_live(game, session=session)
             return game
@@ -1978,7 +2000,7 @@ class GameService:
             return game
 
         time_control = self._active_time_control(game=game, now=now)
-        timeout = self._clock.check_timeout(time_control=time_control, now=now)
+        timeout = self._clock.check_timeout(time_control=time_control, now=self.receipts.cutoff(game, now))
         if timeout is None:
             return game
 
@@ -1990,7 +2012,7 @@ class GameService:
                     "state": "completed",
                     "play_checkpoint": ObjectId(),
                     "turn": None,
-                    "result": {"winner": timeout["winner"], "reason": "timeout"},
+                    "result": {"winner": timeout["winner"], "reason": timeout.get("reason", "timeout")},
                     "time_control": {
                         "base": float(time_control.get("base", ClockService.RAPID_BASE_SECONDS)),
                         "increment": float(time_control.get("increment", ClockService.RAPID_INCREMENT_SECONDS)),
@@ -2115,7 +2137,9 @@ class GameService:
         return isinstance(limits, dict) and bool(limits)
 
     def _visible_llm_bot_ply_limit(self, *, game: dict[str, Any], viewer_color: str) -> int | None:
-        if self._is_human_involved_game(game) or self._has_per_color_llm_bot_turn_limits(game):
+        if "tournament_id" not in game and (
+            self._is_human_involved_game(game) or self._has_per_color_llm_bot_turn_limits(game)
+        ):
             return None
 
         player = game.get(viewer_color) if isinstance(game.get(viewer_color), dict) else None
@@ -2179,15 +2203,20 @@ class GameService:
         if game.get("state") != "active":
             return False
 
-        if self._is_human_involved_game(game):
+        if "tournament_id" not in game and self._is_human_involved_game(game):
             return False
 
         turn = game.get("turn")
         if turn not in ("white", "black"):
             return False
 
-        limit = self._stored_llm_bot_turn_limit_for_color(game, turn)
-        if limit is None or self._completed_turn_count(game) < limit:
+        if "tournament_id" in game:
+            limit = self._stored_llm_bot_ply_limit_for_color(game, turn)
+            progress = int(game.get("move_number", 1)) - 1
+        else:
+            limit = self._stored_llm_bot_turn_limit_for_color(game, turn)
+            progress = self._completed_turn_count(game)
+        if limit is None or progress < limit:
             return False
 
         player = game.get(turn) if isinstance(game.get(turn), dict) else None
@@ -2256,6 +2285,8 @@ class GameService:
     async def _delete_waiting_game_document(self, *, game_id: ObjectId) -> bool:
         if hasattr(self._checkpoints, "delete_one"):
             result = await self._checkpoints.delete_one({"_id": game_id, "state": "waiting"})
+            if self.tournaments and result.deleted_count:
+                await self.tournaments.db.play_codes.delete_one({"owner": game_id})
             return bool(result.deleted_count)
 
         docs = getattr(self._checkpoints, "docs", None)
@@ -2276,6 +2307,8 @@ class GameService:
         }
         if hasattr(self._checkpoints, "delete_one"):
             result = await self._checkpoints.delete_one(query)
+            if self.tournaments and result.deleted_count:
+                await self.tournaments.db.play_codes.delete_one({"owner": game_id})
             return bool(getattr(result, "deleted_count", 0))
 
         docs = getattr(self._checkpoints, "docs", None)
@@ -2434,7 +2467,7 @@ class GameService:
                     "turn": "white",
                     "engine_state": serialize_game_state(engine),
                     "moves": [],
-                    "time_control": self._clock.default_time_control(now=now),
+                    "time_control": self._clock.seated(now),
                     "expires_at": None,
                 }
             )
@@ -2442,7 +2475,11 @@ class GameService:
             bot_payload = {"bot_id": str(bot["_id"]), "username": bot["username"]}
 
         document["play_checkpoint"] = ObjectId()
-        result = await self._checkpoints.insert_one(document)
+        if self.tournaments:
+            result = await self.tournaments.insert_ordinary(document)
+            code = document["game_code"]
+        else:
+            result = await self._checkpoints.insert_one(document)
         document["_id"] = result.inserted_id
         if state == "active":
             await self._prime_cache(document, persisted=True)
@@ -2478,7 +2515,8 @@ class GameService:
         llm_bot_tier: LlmBotTier | None = None,
     ) -> JoinGameResponse:
         normalized = game_code.strip().upper()
-        game = await self._checkpoints.find_one({"game_code": normalized})
+        query = {"_id": ObjectId(normalized)} if ObjectId.is_valid(normalized) else {"game_code": normalized}
+        game = await self._checkpoints.find_one(query)
         if game is None:
             raise GameNotFoundError(f"No game with code {normalized} exists.")
 
@@ -2532,7 +2570,8 @@ class GameService:
             llm_bot_payload = await self._bot_vs_bot_llm_limit_payload(white=white, black=black)
 
         engine = create_new_game(rule_variant=game.get("rule_variant", "berkeley_any"))
-        updated = await self._checkpoints.find_one_and_update(
+        seat = self.tournaments.join_ordinary if self.tournaments else self._checkpoints.find_one_and_update
+        updated = await seat(
             {"_id": game["_id"], "state": "waiting"},
             {
                 "$set": {
@@ -2543,7 +2582,7 @@ class GameService:
                     "turn": "white",
                     "engine_state": serialize_game_state(engine),
                     "moves": [],
-                    "time_control": self._clock.default_time_control(now=now),
+                    "time_control": self._clock.seated(now),
                     **self._shared_update_timestamps(game.get("rule_variant"), now),
                     "expires_at": None,
                     **llm_bot_payload,
@@ -2560,7 +2599,9 @@ class GameService:
         await self._prime_cache(updated, persisted=True)
         await self._publish_game_event(updated, event_type="game_changed")
 
-        logger.info("game_joined", game_id=str(updated["_id"]), user_id=user_id, side=joiner_color, game_code=normalized)
+        logger.info(
+            "game_joined", game_id=str(updated["_id"]), user_id=user_id, side=joiner_color, game_code=updated["game_code"]
+        )
         return JoinGameResponse(
             game_id=str(updated["_id"]),
             game_code=updated["game_code"],
@@ -2917,7 +2958,7 @@ class GameService:
                     entry.unconfirmed_private_save is None
                     or self._player_color_for_user(game, user_id) != entry.unconfirmed_private_save[0]
                 )
-                and self._clock.check_timeout(time_control=time_control, now=now) is None
+                and self._clock.check_timeout(time_control=time_control, now=self.receipts.cutoff(game, now)) is None
             ):
                 # There is no await from selecting the committed game through
                 # reading or rebuilding its projection for this seat.
@@ -2930,7 +2971,9 @@ class GameService:
                 game = entry.game
                 time_control = self._active_time_control(game=game, now=now)
                 timeout = (
-                    self._clock.check_timeout(time_control=time_control, now=now) if game.get("state") == "active" else None
+                    self._clock.check_timeout(time_control=time_control, now=self.receipts.cutoff(game, now))
+                    if game.get("state") == "active"
+                    else None
                 )
                 if timeout is not None:
                     await self._commit_timeout_locked(entry, timeout, now=now)
@@ -2954,6 +2997,8 @@ class GameService:
         if changed:
             await self._publish_game_event(game, event_type="game_changed")
             entry = None
+        if (game.get("result") or {}).get("reason") == "opening":
+            raise GameNotFoundError("Opening deadline missed. Game canceled.")
 
         color = self._player_color_for_user(game, user_id)
         if color is None:
@@ -3009,7 +3054,13 @@ class GameService:
     ) -> None:
         # Until the journal acknowledges this replacement, even lock-free readers
         # (lobby and SSE handshakes) must see the preceding, immutable document.
-        durable = self._is_human_involved_game(game) or bool(game.get("action_receipts")) or "spectators" in game
+        durable = (
+            self._is_human_involved_game(game)
+            or bool(game.get("action_receipts"))
+            or "spectators" in game
+            or "tournament_id" in game
+            or "opening_deadline" in (entry.game.get("time_control") or {})
+        )
         if durable:
             previous = entry.game.get("play_checkpoint")
             checkpoint = ObjectId()
@@ -3084,7 +3135,7 @@ class GameService:
         async with self._open_action(game_id, action) as entry:
             if isinstance(entry, dict):
                 return entry
-            now = self.utcnow()
+            now = self.receipts.received.get() or self.utcnow()
             game = entry.game
             time_control = self._active_time_control(game=game, now=now)
             color = self._player_color_for_user(game, user_id)
@@ -3118,6 +3169,7 @@ class GameService:
                     now=now,
                     move_done=outcome["move_done"],
                     next_active_color=outcome["turn"],
+                    completed_at=self.utcnow() if self.receipts.received.get() else None,
                 )
                 timeout = self._clock.check_timeout(time_control=time_control, now=now)
                 game["time_control"] = time_control
@@ -3137,7 +3189,8 @@ class GameService:
                 game["time_control"]["active_color"] = None
             elif timeout is not None:
                 self._apply_timeout_to_game(game=game, timeout=timeout, now=now)
-
+            elif "tournament_id" in game and outcome["move_done"]:
+                self._apply_llm_bot_turn_limit_locked(game=game, now=now)
             clock_payload = self._clock.response_clock(time_control=game.get("time_control", time_control), now=now)
             game_over = game.get("state") == "completed"
             compact_stored_scoresheets(game["engine_state"])
@@ -3160,7 +3213,7 @@ class GameService:
         async with self._open_action(game_id, action) as entry:
             if isinstance(entry, dict):
                 return entry
-            now = self.utcnow()
+            now = self.receipts.received.get() or self.utcnow()
             game = entry.game
             time_control = self._active_time_control(game=game, now=now)
             color = self._player_color_for_user(game, user_id)
@@ -3240,7 +3293,7 @@ class GameService:
         async with self._open_action(game_id, action) as entry:
             if isinstance(entry, dict):
                 return entry
-            now = self.utcnow()
+            now = self.receipts.received.get() or self.utcnow()
             game = entry.game
             if game["state"] != "active":
                 raise GameValidationError(code="GAME_NOT_ACTIVE", message="Game is not active")
@@ -3252,6 +3305,8 @@ class GameService:
             if not (is_white or is_black):
                 raise GameForbiddenError(code="FORBIDDEN", message="Only participants can resign")
 
+            if game.get("time_control", {}).get("opening_deadline"):
+                await self._check_action_timeout_locked(entry, action, now=now, time_control=game["time_control"])
             winner: PlayerColor = "black" if is_white else "white"
             game = dict(game)
             if action_id is None and not game.get("action_receipts") and not self._is_human_involved_game(game):
@@ -3303,6 +3358,8 @@ class GameService:
         result = await self._checkpoints.delete_one({"_id": oid, "state": "waiting", f"{creator_color}.user_id": user_id})
         if result.deleted_count != 1:
             raise GameConflictError(code="GAME_NOT_WAITING", message="Game is no longer deletable")
+        if self.tournaments:
+            await self.tournaments.db.play_codes.delete_one({"owner": oid})
 
     async def hydrate_document(self, *, game_id: str) -> GameDocument:
         return GameDocument.from_mongo(deepcopy(await self._live_game_snapshot(game_id)))

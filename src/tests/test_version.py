@@ -5,7 +5,7 @@ from app import version as version_module
 
 
 def test_current_release_version_matches_approved_release():
-    assert version_module._load_project_metadata()["version"] == "1.7.2"
+    assert version_module._load_project_metadata()["version"] == "1.7.3"
 
 
 def test_deployed_engine_pin_matches_project_dependency():

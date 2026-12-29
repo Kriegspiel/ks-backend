@@ -1,5 +1,9 @@
 # Release Notes
 
+## 1.7.3 — Live Arenas and opening clocks
+
+Registered players can organize public or invitation-only Arenas, play alongside selected bots and follow live standings. Games and tournaments share six-character codes. New games start White’s clock as soon as both seats fill. Each side has 60 seconds to complete its first move. A missed opening has no rating effect. A Black miss in an Arena awards White one Arena point.
+
 ## 1.7.2 — Keep spectator approvals when access changes
 
 Viewers approved by both players can keep watching when the game switches between **Both approve**, **Anyone with the link** and **Public**. Either player can revoke an individual approval. **Off** disconnects everyone and clears all approvals.

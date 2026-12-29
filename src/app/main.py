@@ -1,4 +1,5 @@
 import asyncio
+import re
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, Request, Response, status
@@ -7,6 +8,8 @@ from fastapi.openapi.docs import get_redoc_html, get_swagger_ui_html
 from fastapi.openapi.utils import get_openapi
 from fastapi.responses import JSONResponse, RedirectResponse
 from fastapi.routing import APIRoute
+from motor.motor_asyncio import AsyncIOMotorDatabase
+from pymongo.errors import PyMongoError
 import sentry_sdk
 import structlog
 
@@ -22,6 +25,8 @@ from app.routers.auth import router as auth_router
 from app.routers.billing import router as billing_router
 from app.routers.bot import router as bot_router
 from app.routers.game import router as game_router
+from app.routers.tournaments import router as tournaments_router
+from app.services.tournaments import TournamentService
 from app.routers.tutor import router as tutor_router
 from app.routers.tutor import tutor_error_handler
 from app.routers.user import router as user_router
@@ -116,8 +121,7 @@ def configure_openapi(app: FastAPI, settings: Settings) -> None:
             if not isinstance(route, APIRoute) or not route.include_in_schema:
                 continue
             if not (
-                _dependant_uses(route.dependant, get_current_user)
-                or _dependant_uses(route.dependant, get_tutor_candidate_user)
+                _dependant_uses(route.dependant, get_current_user) or _dependant_uses(route.dependant, get_tutor_candidate_user)
             ):
                 continue
             path_item = schema.get("paths", {}).get(route.path_format, {})
@@ -136,6 +140,7 @@ def configure_openapi(app: FastAPI, settings: Settings) -> None:
 async def lifespan(app: FastAPI):
     app.state.db = None
     app.state.db_ready = False
+    app.state.tournaments = None
     app.state.game_service = None
     app.state.session_service = None
     app.state.analytics_service = None
@@ -164,7 +169,12 @@ async def lifespan(app: FastAPI):
             site_origin=app.state.settings.SITE_ORIGIN,
             mongo_client=db.client,
         )
+        if isinstance(db, AsyncIOMotorDatabase):
+            app.state.tournaments = TournamentService(db, app.state.game_service, app.state.settings)
+            await app.state.tournaments.prepare()
         await app.state.game_service.start()
+        if app.state.tournaments:
+            await app.state.tournaments.start()
         app.state.archive_turn_count_migration_task = asyncio.create_task(
             _run_archive_turn_count_migration(app),
             name="archive-turn-count-migration",
@@ -190,6 +200,8 @@ async def lifespan(app: FastAPI):
         tutor_service = getattr(app.state, "tutor_service", None)
         if tutor_service is not None:
             await tutor_service.shutdown()
+        if app.state.tournaments:
+            await app.state.tournaments.shutdown()
         game_service = getattr(app.state, "game_service", None)
         if game_service is not None:
             await game_service.shutdown()
@@ -240,9 +252,32 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     async def restrict_app_api_ingress(request: Request, call_next):  # noqa: ANN001
         if is_api_prefixed_path(request.url.path) and not is_app_api_ingress_request(request):
             return JSONResponse({"detail": "Not Found"}, status_code=status.HTTP_404_NOT_FOUND)
+        match = re.fullmatch(r"(?:/api)?/game/([^/]+)/(?:move|ask-any|resign)", request.url.path)
+        runtime = getattr(request.app.state, "tournaments", None)
+        if match and request.method == "POST" and runtime:
+            await request.body()
+            received = runtime.now()
+            ref = match[1]
+            key = str(runtime.games._cached_codes.get(ref.upper(), ref))
+            with runtime.games.receipts.register(key, received) as writer:
+                async with writer:
+                    try:
+                        return await call_next(request)
+                    except PyMongoError:
+                        await runtime.availability.interrupt(ref, received)
+                        raise
         return await call_next(request)
 
-    canonical_routers = (analytics_router, auth_router, billing_router, bot_router, game_router, tutor_router, user_router)
+    canonical_routers = (
+        tournaments_router,
+        analytics_router,
+        auth_router,
+        billing_router,
+        bot_router,
+        game_router,
+        tutor_router,
+        user_router,
+    )
     for router in canonical_routers:
         app.include_router(router)
         app.include_router(router, prefix="/api", include_in_schema=False)

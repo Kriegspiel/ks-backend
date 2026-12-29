@@ -60,6 +60,7 @@ class GameDocument(BaseModel):
     @classmethod
     def from_mongo(cls, doc: dict[str, Any]) -> "GameDocument":
         payload = dict(doc)
+        payload.pop("tournament_id",None)
         payload.pop("play_checkpoint", None)
         payload.pop("spectators", None)
         payload.pop("action_receipts", None)
@@ -120,6 +121,8 @@ class MoveRequest(BaseModel):
 class ClockState(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
+    recovered_at: datetime | None = None
+    opening_remaining: float | None = Field(default=None, ge=0)
     white_remaining: float = Field(ge=0)
     black_remaining: float = Field(ge=0)
     active_color: PlayerColor | None = None

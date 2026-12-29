@@ -71,7 +71,9 @@ async def test_consent_link_restrictions_and_public_projection(test_app, monkeyp
     assert "rnbqkbnr" not in start["boards"]["white"] and "RNBQKBNR" not in start["boards"]["black"]
     assert (await guest.post(watch, json=ticket)).json()["cursor"] == "0"
     assert (await white.get(controls)).json()["guests"] == 1
-    assert (await white.get(url + "/state")).json() == before
+    after = (await white.get(url + "/state")).json()
+    assert after.pop("clock")["white_remaining"] <= before.pop("clock")["white_remaining"]
+    assert after == before
     assert link not in str((await member.get(url)).json())
     for path in ("/state", "/moves", "/review"):
         assert (await member.get(url + path)).status_code in (400, 403, 409)
@@ -91,7 +93,9 @@ async def test_consent_link_restrictions_and_public_projection(test_app, monkeyp
     private = await white.post(url + "/move", json={"uci": "e2e5"})
     assert private.json()["announcement"] == "ILLEGAL_MOVE"
     assert not pending.done()
-    assert (await guest.post(watch, json=ticket)).json() == start
+    watched = (await guest.post(watch, json=ticket)).json()
+    assert watched.pop("clock")["white_remaining"] <= start.pop("clock")["white_remaining"]
+    assert watched == start
     assert (await white.post(url + "/move", json={"uci": "e2e4"})).status_code == 200
     assert (await asyncio.wait_for(pending, 1)).json() == {"status": "refresh"}
     result = await guest.post(watch, json=ticket)
