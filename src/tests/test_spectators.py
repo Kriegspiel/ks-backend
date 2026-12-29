@@ -26,9 +26,9 @@ async def player(app, name=None):
     return client
 
 
-async def match(app):
+async def match(app, variant="wild16"):
     white, black = await player(app, "alice"), await player(app, "bob")
-    code = (await white.post("/game/create", json={"play_as": "white", "rule_variant": "wild16"})).json()["game_code"]
+    code = (await white.post("/game/create", json={"play_as": "white", "rule_variant": variant})).json()["game_code"]
     assert (await black.post(f"/game/join/{code}")).status_code == 200
     return white, black, f"/game/{code}"
 
@@ -66,6 +66,7 @@ async def test_consent_link_restrictions_and_public_projection(test_app, monkeyp
     assert response.headers["cache-control"] == "private, no-store"
     start = response.json()
     assert start["status"] == "live" and start["turn"] == "white" and start["calls"] == []
+    assert start["moves"] == [] and start["created_at"]
     assert "rnbqkbnr" in start["boards"]["full"] and "RNBQKBNR" in start["boards"]["full"]
     assert "rnbqkbnr" not in start["boards"]["white"] and "RNBQKBNR" not in start["boards"]["black"]
     assert (await guest.post(watch, json=ticket)).json()["cursor"] == "0"
@@ -95,7 +96,9 @@ async def test_consent_link_restrictions_and_public_projection(test_app, monkeyp
     assert (await asyncio.wait_for(pending, 1)).json() == {"status": "refresh"}
     result = await guest.post(watch, json=ticket)
     assert result.json()["calls"][0] == {"color": "white", "messages": ["Move complete"]}
-    assert result.json()["turn"] == "black" and "e2e4" not in result.text
+    assert result.json()["turn"] == "black" and "e2e5" not in result.text
+    [move] = result.json()["moves"]
+    assert (move["ply"], move["uci"], move["replay_fen"]) == (1, "e2e4", result.json()["boards"])
     assert "allowed_moves" not in result.text and "scoresheet" not in result.text and link not in result.text
     assert (await white.post(controls, json={"mode": "link"})).json()["registered"] == []
     assert (await guest.get(public)).json() == []
@@ -217,3 +220,36 @@ def test_every_pair_of_player_settings_uses_the_more_restrictive_choice():
     for i, white in enumerate(modes):
         for j, black in enumerate(modes):
             assert spectators.effective({"white": white, "black": black}) == modes[min(i, j)]
+
+
+async def test_live_review_includes_public_attempts_but_never_opens_player_transcripts(test_app):
+    white, black, url = await match(test_app, "berkeley_any")
+    guest = await player(test_app)
+    for seat in [white, black]:
+        assert (await seat.post(url + "/spectators", json={"mode": "public"})).is_success
+    for seat, uci in [(white, "e2e4"), (black, "e7e5")]:
+        assert (await seat.post(url + "/move", json={"uci": uci})).json()["move_done"]
+    assert (await white.post(url + "/ask-any")).is_success
+    attempt = (await white.post(url + "/move", json={"uci": "e4e5"})).json()
+    assert attempt["announcement"] == "ILLEGAL_MOVE"
+    snapshot = (await guest.post(url + "/watch", json=viewer())).json()
+    assert snapshot["cursor"] == "4"
+    first, second, question, rejected = snapshot["moves"]
+    assert first["replay_fen"] != second["replay_fen"]
+    assert question["question_type"] == "ASK_ANY" and question["uci"] is None
+    assert rejected["uci"] == "e4e5" and not rejected["move_done"]
+    assert rejected["answer"]["main"] == "ILLEGAL_MOVE"
+    assert rejected["replay_fen"] == second["replay_fen"] == snapshot["boards"]
+    assert (await white.post(url + "/move", json={"uci": "g1f3"})).is_success
+    latest = (await guest.post(url + "/watch", json=viewer(cursor="4"))).json()
+    assert latest["moves"][:-1] == snapshot["moves"]
+    assert latest["moves"][-1]["replay_fen"] == latest["boards"] != snapshot["boards"]
+    assert [item["ply"] for item in latest["moves"]] == [1, 2, 3, 4, 5]
+    for seat, opponent_move in [(white, "e7e5"), (black, "e4e5")]:
+        redacted = (await seat.get(url + "/moves")).json()["moves"]
+        assert all(item["replay_fen"] is None and item["uci"] != opponent_move for item in redacted)
+        assert (await seat.post(url + "/watch", json=viewer())).json() == {"status": "participant"}
+    await black.post(url + "/spectators", json={"mode": "off"})
+    assert (await guest.post(url + "/watch", json=viewer(cursor="5"))).json() == {"status": "off"}
+    await white.post(url + "/resign")
+    assert (await white.get(url + "/review")).json()["transcript"]["moves"] == latest["moves"]
