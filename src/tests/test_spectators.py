@@ -158,6 +158,47 @@ async def test_two_independent_approvals_and_revocation(test_app):
     assert (await white.get(controls)).json()["guests"] == 1
 
 
+@pytest.mark.parametrize("mode", ["link", "public"])
+async def test_approved_viewer_keeps_access_until_off(test_app, mode):
+    white, black, url = await match(test_app)
+    approved, pending = await player(test_app, "carol"), await player(test_app, "dana")
+    controls, watch = url + "/spectators", url + "/watch"
+    await white.post(controls, json={"mode": "public"})
+    await black.post(controls, json={"mode": "approval"})
+    for member in (approved, pending):
+        assert (await member.post(watch + "/request")).json() == {"status": "pending"}
+    requests = (await white.get(controls)).json()["requests"]
+    decisions = {item["username"]: dict(request_id=item["request_id"], approve=True) for item in requests}
+    await white.post(controls, json=decisions["dana"])
+    await white.post(controls, json=decisions["carol"])
+    [grant, _] = (await black.post(controls, json=decisions["carol"])).json()["requests"]
+    assert (await approved.post(watch, json=viewer())).json()["status"] == "live"
+
+    wider = (await black.post(controls, json={"mode": mode})).json()
+    assert wider["effective"] == mode
+    assert wider["requests"] == [grant]
+    assert wider["registered"] == ["carol"]
+    assert (await approved.post(watch, json=viewer())).json()["status"] == "live"
+    assert (await black.post(controls, json=decisions["dana"])).status_code == 409
+    ticket = viewer(link=wider["link"])
+    assert (await pending.post(watch, json=ticket)).json()["status"] == "live"
+
+    # Approvals belong to the game, independently of a viewer's current connection.
+    service = test_app.state.game_service
+    await service._evict_cached_game(next(iter(service._cache)))
+    restricted = (await black.post(controls, json={"mode": "approval"})).json()
+    assert restricted["requests"] == [grant]
+    assert (await approved.post(watch, json=viewer())).json()["status"] == "live"
+    assert (await pending.post(watch, json=ticket)).json() == {"status": "approval"}
+
+    off = (await white.post(controls, json={"mode": "off"})).json()
+    assert off["requests"] == off["registered"] == []
+    assert (await approved.post(watch, json=ticket)).json() == {"status": "off"}
+    await white.post(controls, json={"mode": "approval"})
+    assert (await approved.post(watch, json=ticket)).json() == {"status": "approval"}
+    assert (await white.post(controls, json=decisions["carol"])).status_code == 409
+
+
 async def test_bot_controls_and_waiting_games(test_app):
     white = await player(test_app, "alice")
     bot = await player(test_app)
@@ -183,6 +224,11 @@ async def test_bot_controls_and_waiting_games(test_app):
     response = await white.post(controls, json=dict(request_id=item["request_id"], approve=True))
     assert response.json()["requests"][0]["black"]
     assert (await member.post(watch, json=viewer())).json()["status"] == "live"
+    assert (await white.post(controls, json={"mode": "link"})).json()["registered"] == ["dana"]
+    assert (await white.post(controls, json=dict(request_id=item["request_id"], approve=False))).json()["requests"] == []
+    assert (await member.post(watch, json=viewer())).json() == {"status": "link"}
+    await white.post(controls, json={"mode": "approval"})
+    assert (await member.post(watch, json=viewer())).json() == {"status": "approval"}
     assert (await bot.post("/bots/profile", json={"follow_human_spectators": False})).status_code == 200
     assert (await white.post(controls, json={"mode": "public"})).json()["black"] == "approval"
 

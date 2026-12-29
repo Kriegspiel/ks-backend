@@ -28,13 +28,19 @@ def effective(policy):
     return min(policy.get("white", "off"), policy.get("black", "off"), key=MODES.index)
 
 
+def _approved(decision):
+    return decision["white"] and decision["black"]
+
+
 def access(policy, user_id, linked):
     mode = effective(policy)
+    if mode == "off":
+        return "off"
+    decision = policy["requests"].get(user_id)
+    if decision and _approved(decision):
+        return "live"
     if mode == "approval":
-        decision = policy["requests"].get(user_id)
-        if not decision:
-            return "approval"
-        return "live" if decision["white"] and decision["black"] else "pending"
+        return "pending" if decision else "approval"
     if mode == "public" or (mode == "link" and linked):
         return "live"
     return mode
@@ -64,8 +70,12 @@ def change_policy(policy, color, change: Preference | Decision | None, user: Use
         policy[color] = change.mode
         if follows:
             policy[other] = change.mode
-        if effective(policy) != "approval":
+        mode = effective(policy)
+        if mode == "off":
             policy["requests"].clear()
+        elif mode != "approval":
+            # A wider audience ends pending requests, but both players' approvals still apply.
+            policy["requests"] = {key: item for key, item in policy["requests"].items() if _approved(item)}
         return
     for key, item in policy.get("requests", {}).items():
         if item["request_id"] == str(change.request_id):

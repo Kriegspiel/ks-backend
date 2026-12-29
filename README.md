@@ -46,6 +46,8 @@ Use the game code in the paths below. The web app uses its usual same-origin `/a
 
 The app shares `/game/{code}/watch#<token>`. Keep the token out of query strings and logs. Presenting the token cannot bypass Off or Both approve. Reuse the same link throughout the game.
 
+From 1.7.2, a registered viewer approved by both players can keep watching and reconnect without the token in any mode except Off. Returning from Link or Public to Both approve keeps those approvals. Merely watching through a link or the public listing never grants approval. Leaving Both approve cancels incomplete requests. Either player can revoke a named approval at any time. Switching either slider to Off disconnects everyone and clears all approvals for that game.
+
 From 1.7.1, a live response includes `created_at` and a chronological `moves` list in the review transcript format. Each public attempt has its own `ply`, `uci`, `answer` and `replay_fen` with all three perspectives. Pawn enquiries have no coordinates. Live replay excludes private attempts and never reads the players’ private scoresheets. Discard the entire replay when access ends. The usual player transcript and completed-game review keep their existing access rules.
 
 Send the last cursor to wait up to six seconds. On `unchanged`, keep the current cursor. On `refresh`, request a fresh snapshot without a cursor. Recheck authorization on every request and clear the displayed game on loss of access. Viewer presence expires after 15 seconds without a watch request.

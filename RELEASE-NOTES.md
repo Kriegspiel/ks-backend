@@ -1,5 +1,9 @@
 # Release Notes
 
+## 1.7.2 — Keep spectator approvals when access changes
+
+Viewers approved by both players can keep watching when the game switches between **Both approve**, **Anyone with the link** and **Public**. Either player can revoke an individual approval. **Off** disconnects everyone and clears all approvals.
+
 ## 1.7.1 — Review a game while watching
 
 Authorized spectators can replay each publicly announced attempt, including its coordinates, referee ruling and board position. Private attempts stay out of the live feed. Active players retain their usual restricted view.
