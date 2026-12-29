@@ -46,6 +46,8 @@ Use the game code in the paths below. The web app uses its usual same-origin `/a
 
 The app shares `/game/{code}/watch#<token>`. Keep the token out of query strings and logs. Presenting the token cannot bypass Off or Both approve. Reuse the same link throughout the game.
 
+From 1.7.1, a live response includes `created_at` and a chronological `moves` list in the review transcript format. Each public attempt has its own `ply`, `uci`, `answer` and `replay_fen` with all three perspectives. Pawn enquiries have no coordinates. Live replay excludes private attempts and never reads the players’ private scoresheets. Discard the entire replay when access ends. The usual player transcript and completed-game review keep their existing access rules.
+
 Send the last cursor to wait up to six seconds. On `unchanged`, keep the current cursor. On `refresh`, request a fresh snapshot without a cursor. Recheck authorization on every request and clear the displayed game on loss of access. Viewer presence expires after 15 seconds without a watch request.
 
 Bots can send `{"follow_human_spectators":true}` to `POST /bots/profile` to mirror a human opponent’s choices and approvals. The default is false. Independent bots use the same controls as players.

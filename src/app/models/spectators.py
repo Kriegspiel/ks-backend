@@ -1,11 +1,12 @@
 """Only the player controls can return a spectator link or a viewer identity."""
 
+from datetime import datetime
 from typing import Literal
 from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from app.models.game import ClockState, PlayerColor, ReplayFen, RuleVariant
+from app.models.game import ClockState, PlayerColor, ReplayFen, RuleVariant, TranscriptMoveItem
 
 Mode = Literal["off", "approval", "link", "public"]
 MODES = ("off", "approval", "link", "public")
@@ -66,6 +67,8 @@ class Position(Listing):
     clock: ClockState
     boards: ReplayFen
     calls: list[Call]
+    created_at: datetime
+    moves: list[TranscriptMoveItem]
 
 
 class Notice(BaseModel):

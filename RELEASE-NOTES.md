@@ -1,5 +1,9 @@
 # Release Notes
 
+## 1.7.1 — Review a game while watching
+
+Authorized spectators can replay each publicly announced attempt, including its coordinates, referee ruling and board position. Private attempts stay out of the live feed. Active players retain their usual restricted view.
+
 ## 1.7.0 — Live spectators
 
 Both players control who can watch each active game. The server checks consent, individual approvals and the shared link on every watch request. Spectators can follow all three board perspectives and public referee calls. Player views stay private. Bots can opt in to following their human opponent’s choices.

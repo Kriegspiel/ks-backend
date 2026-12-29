@@ -1676,6 +1676,17 @@ class GameService:
             "replay_fen": replay_fen,
         }
 
+    @classmethod
+    def _replay_transcript(cls, moves: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        # Most games already store all three positions. Reconstruct older rows only when needed.
+        fallback = cls._build_replay_fens(moves) if any(not m.get("replay_fen") for m in moves) else []
+        return [
+            cls._to_transcript_move(
+                move, ply=index + 1, uci=move.get("uci"), replay_fen=move.get("replay_fen") or fallback[index]
+            )
+            for index, move in enumerate(moves)
+        ]
+
     async def get_recent_completed_games(self, *, limit: int = 10) -> RecentGamesResponse:
         bounded = max(1, min(limit, 50))
         if self._archives is None:
@@ -2767,6 +2778,9 @@ class GameService:
             clock=self._clock.response_clock(time_control=self._active_time_control(game=game, now=now), now=now),
             boards={"full": full_fen(engine), "white": visible_fen(engine, "white"), "black": visible_fen(engine, "black")},
             calls=spectator_calls(moves),
+            created_at=self._metadata_created_at(game),
+            # Only publicly announced events. Completed review may additionally reconstruct private attempts.
+            moves=self._replay_transcript(moves),
         )
 
     async def get_game_public_status(self, *, game_id: str) -> dict[str, str]:
@@ -2777,14 +2791,7 @@ class GameService:
         viewer_color = self._player_color_for_user(game=game, user_id=user_id)
         rule_variant = game.get("rule_variant", "berkeley_any")
         if game.get("state") == "completed":
-            moves = self._review_history_moves(game)
-            replay_fens = self._build_replay_fens(moves)
-            transcript_moves = [
-                self._to_transcript_move(
-                    move, ply=index + 1, uci=move.get("uci"), replay_fen=move.get("replay_fen") or replay_fens[index]
-                )
-                for index, move in enumerate(moves)
-            ]
+            transcript_moves = self._replay_transcript(self._review_history_moves(game))
         else:
             if viewer_color is None:
                 raise GameForbiddenError(code="FORBIDDEN", message="Only participants can access an active game transcript")
