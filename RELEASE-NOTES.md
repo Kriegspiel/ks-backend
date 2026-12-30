@@ -1,5 +1,9 @@
 # Release Notes
 
+## 1.7.8 — Live attempts for spectators
+
+Spectators can follow every recorded attempt as it happens, including rejected moves in Wild 16. The referee log matches game review. Wild 16 rejections stay hidden from the opponent during play.
+
 ## 1.7.7 — Achievement game reviews
 
 Personal level dates and each entry in a level’s player list now include the public `game_code` of the completed game that earned the award. The code is null when there is no review to open.

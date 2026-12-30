@@ -167,7 +167,12 @@ def _format_pawn_try_square(value: Any) -> str:
     return ''
 
 
-def _next_turn_message(*, next_turn_pawn_tries: Any, next_turn_has_pawn_capture: Any, next_turn_pawn_try_squares: Any, can_i_notice: Any = None) -> str:
+def _next_turn_message(
+    *, next_turn_pawn_tries: Any,
+    next_turn_has_pawn_capture: Any,
+    next_turn_pawn_try_squares: Any,
+    can_i_notice: Any = None,
+) -> str:
     if can_i_notice in ('white', 'black'):
         return f'{can_i_notice.capitalize()} can capture with a pawn'
     if isinstance(next_turn_pawn_try_squares, list):
@@ -364,7 +369,10 @@ def build_referee_turns(moves: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return [turns[key] for key in sorted(turns)]
 
 
-def build_viewer_scoresheet(*, viewer_color: PlayerColor, stored_scoresheet: dict[str, Any] | None, rule_variant: str | None = None) -> dict[str, Any]:
+def build_viewer_scoresheet(
+    *, viewer_color: PlayerColor, stored_scoresheet: dict[str, Any] | None,
+    rule_variant: str | None = None,
+) -> dict[str, Any]:
     scoresheet = stored_scoresheet or {'color': viewer_color, 'moves_own': [], 'moves_opponent': [], 'last_move_number': 0}
     own_turns = scoresheet.get('moves_own') if isinstance(scoresheet.get('moves_own'), list) else []
     opponent_turns = scoresheet.get('moves_opponent') if isinstance(scoresheet.get('moves_opponent'), list) else []
@@ -577,7 +585,10 @@ def normalize_wild16_scoresheets(sheets: dict[str, dict[str, Any]]) -> dict[str,
     return rebuilt
 
 
-def _normalize_scoresheet_entry(entry: dict[str, Any], *, perspective: Literal['own', 'opponent'], rule_variant: str | None = None) -> dict[str, Any] | None:
+def _normalize_scoresheet_entry(
+    entry: dict[str, Any], *, perspective: Literal['own', 'opponent'],
+    rule_variant: str | None = None,
+) -> dict[str, Any] | None:
     if not isinstance(entry, dict):
         return None
     question = entry.get('question') if isinstance(entry.get('question'), dict) else {}
@@ -640,7 +651,7 @@ def _scoresheet_answer_texts(answer: dict[str, Any]) -> list[str]:
 
 
 def spectator_calls(moves):
-    """Use only public answers, without questions, retries or move coordinates."""
+    """Format admitted spectators’ referee calls without move coordinates."""
     calls = []
     for move in moves:
         color = move["color"]

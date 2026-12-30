@@ -6,6 +6,7 @@ from unittest.mock import AsyncMock
 from uuid import uuid4
 
 import pytest
+from app.models.spectators import Watch
 from app.services.engine_adapter import (
     _serialize_legacy_game_state, deserialize_game_state, deserialize_scoresheet, serialize_game_state,
 )
@@ -509,6 +510,26 @@ async def game_with_unconfirmed_private_save(monkeypatch):
         with pytest.raises(OSError, match="acknowledgement lost"):
             await server.execute_move(**action)
     return games, doc, server, action
+
+
+@pytest.mark.asyncio
+async def test_recovered_wild16_attempt_refreshes_watch_without_notifying_opponent(monkeypatch):
+    _, doc, service, action = await game_with_unconfirmed_private_save(monkeypatch)
+    entry = service._cache[doc["_id"]]
+    policy = {"white": "public", "black": "public", "requests": {}}
+    entry.game["spectators"] = doc["spectators"] = policy
+    gid = doc["game_code"]
+    ticket = Watch(viewer=uuid4())
+    original = await service.watch(gid, None, ticket)
+    assert [move.uci for move in original.moves] == ["e2e4", "e7e5", "g1f3"]
+    changed = entry.audience.changed
+    opponent = await service.subscribe_game_events(game_id=gid, user_id="u1")
+    opponent.queue.get_nowait()
+    assert (await service.execute_move(**action))["announcement"] == "ILLEGAL_MOVE"
+    assert changed.is_set() and opponent.queue.empty()
+    restored = await service.watch(gid, None, ticket)
+    assert restored.cursor != original.cursor and restored.moves[:-1] == original.moves
+    assert restored.moves[-1].uci == "e5e4" and not restored.moves[-1].move_done
 
 
 @pytest.mark.asyncio

@@ -622,7 +622,9 @@ class GameService:
         game_id = game.get("_id")
         if not isinstance(game_id, ObjectId):
             return
-        if only_color is None and (entry := self._cache.get(game_id)):
+        # A rejected Wild 16 move is reviewable by spectators. The player
+        # event below must still go only to the mover.
+        if (only_color is None or game.get("rule_variant") == "wild16") and (entry := self._cache.get(game_id)):
             entry.audience.notify()
         event = self._game_event_payload(game, event_type=event_type)
         async with self._event_lock:
@@ -880,9 +882,9 @@ class GameService:
         )
 
     @classmethod
-    def _review_history_moves(cls, game: dict[str, Any]) -> list[dict[str, Any]]:
+    def _review_history_moves(cls, game: dict[str, Any], *, spectating: bool = False) -> list[dict[str, Any]]:
         public_moves = cls._history_moves(game.get("moves", []))
-        if game.get("state") == "completed" and game.get("rule_variant") == "wild16":
+        if game.get("rule_variant") == "wild16" and (game.get("state") == "completed" or spectating):
             detailed_moves = cls._scoresheet_history_moves(game)
             if len(detailed_moves) > len(public_moves):
                 return cls._normalize_wild16_review_pawn_tries(detailed_moves)
@@ -1008,6 +1010,8 @@ class GameService:
             # Keep the marker until a newer revision or successful write.
             return True
         entry.game, entry.nonpublic_ply_count = self._prepare_loaded_game(saved)
+        # A checkpoint recovered after a lost acknowledgement skipped normal publication.
+        entry.audience.notify()
         self._mark_entry_dirty_locked(entry, now=self.utcnow(), only_color=color if revision == attempted else None)
         entry.last_persisted_ply = self._ply_count(entry.game)
         entry.dirty = False
@@ -2771,7 +2775,11 @@ class GameService:
     ) -> Controls | Notice:
         entry = await self._entry_for_action(game_id)
         async with entry.lock:
-            if entry.discarded or not self._spectatable(entry.game) or not await self._check_unconfirmed_private_save_locked(entry):
+            if (
+                entry.discarded
+                or not self._spectatable(entry.game)
+                or not await self._check_unconfirmed_private_save_locked(entry)
+            ):
                 raise HTTPException(409, "The game has changed. Refresh the game.")
             game = entry.game
             color = self._player_color_for_user(game, user.id)
@@ -2805,29 +2813,31 @@ class GameService:
         if status != "live":
             return Notice(status=status)
 
+        # Count individual review attempts independently of the public move
+        # number. Only admitted viewers can reach this replay or its cursor.
+        if entry.audience.replay is None:
+            history = self._review_history_moves(game, spectating=True)
+            entry.audience.replay = self._replay_transcript(history), spectator_calls(history)
+        moves, calls = entry.audience.replay
+        cursor = str(len(moves))
+
         # Long polls only signal a refresh. The next request reauthenticates
         # before reading a new position, even if a session expired while waiting.
-        cursor = str(self._ply_count(game) - entry.nonpublic_ply_count)
         if watch.cursor == cursor:
             try:
                 await asyncio.wait_for(entry.audience.changed.wait(), timeout=WAIT_SECONDS)
             except TimeoutError:
                 return Notice(status="unchanged")
             return Notice(status="refresh")
-        moves = [
-            move for move in game["moves"]
-            if self._should_store_public_history_entry(rule_variant=game["rule_variant"], source=move)
-        ]
         now = self.utcnow()
         engine = self._load_or_bootstrap_engine(game)
         return Position(
             **listing(game).model_dump(), turn=game["turn"], move_number=game["move_number"], cursor=cursor,
             clock=self._clock.response_clock(time_control=self._active_time_control(game=game, now=now), now=now),
             boards={"full": full_fen(engine), "white": visible_fen(engine, "white"), "black": visible_fen(engine, "black")},
-            calls=spectator_calls(moves),
+            calls=calls,
             created_at=self._metadata_created_at(game),
-            # Only publicly announced events. Completed review may additionally reconstruct private attempts.
-            moves=self._replay_transcript(moves),
+            moves=moves,
         )
 
     async def get_game_public_status(self, *, game_id: str) -> dict[str, str]:
