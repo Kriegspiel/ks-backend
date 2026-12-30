@@ -398,6 +398,46 @@ async def test_publication_and_permissions(db, motor, monkeypatch):
 
 
 @pytest.mark.integration
+async def test_ladder_first_dates_use_all_public_earners_and_preserve_personal_dates(db, motor):
+    key = r.IDS["double-trouble"]
+    g = ObjectId()
+    members = [str(ObjectId()) for _ in range(26)]
+    db.users.insert_many(
+        [
+            {"_id": ObjectId(uid), "username": f"player{i}", "role": "bot" if i == 25 else "user"}
+            for i, uid in enumerate(members)
+        ]
+    )
+    db.achievement_jobs.update_one(store.META, {"$set": {"active": g, "members": members}})
+    db.achievement_progress.insert_one({"g": g, "player": members[0], "levels": {key: 1}})
+    db.achievement_rarity.insert_one({"g": g, "badge": key, "hist": {"1": 24, "8": 1, "9": 1}})
+
+    def award(uid, level, day, generation=g):
+        return {"g": generation, "badge": key, "player": uid, "level": level, "at": START + timedelta(days=day)}
+
+    db.achievement_awards.insert_many(
+        [award(uid, 1, 2) for uid in members[:-1]]
+        + [
+            award(members[-1], 1, 1),  # Bot on the second page earned level 1 first.
+            award(str(ObjectId()), 1, 0),  # Outside the public population.
+            award(members[0], 1, 0, ObjectId()),  # Previous generation.
+            award(members[-1], 8, 6),
+            award(members[1], 8, 4),
+            award(members[1], 9, 7),
+        ]
+    )
+    day = START.replace(tzinfo=None)
+    public = await api.ladder("double-trouble", "", 0)
+    assert public["items"][0] == {"level": 1, "holders": 26, "at": None, "first_at": day + timedelta(days=1)}
+    assert public["items"][-1]["first_at"] == day + timedelta(days=4)
+    personal = await api.ladder("double-trouble", "player0", 0)
+    assert personal["items"][0] == {**public["items"][0], "at": day + timedelta(days=2)}
+    assert personal["items"][-1] == public["items"][-1]
+    last = await api.ladder("double-trouble", "player0", 9)
+    assert last["items"] == [{"level": 9, "holders": 1, "at": None, "first_at": day + timedelta(days=7)}]
+
+
+@pytest.mark.integration
 async def test_earners_expose_only_bot_flag_with_current_name_and_award_date_across_pages(db, motor):
     users = [{"_id": ObjectId(), "username": f"player{i}", "role": "user"} for i in range(26)]
     users[0].update(role="admin", username="looks_like_a_bot")
@@ -551,4 +591,5 @@ async def test_controlled_accounts_keep_history_outside_rarity(db, motor, monkey
         assert db.achievement_jobs.find_one(store.META)["members"] == [IDS[1]]
         ladder = await api.ladder("her-majesty", "changed", 0)
         assert ladder["current"] == 2 and ladder["items"][0]["holders"] == 0
+        assert ladder["items"][0]["at"] and ladder["items"][0]["first_at"] is None
         assert (await api.earners("her-majesty", 1, 1))["items"] == []

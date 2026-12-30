@@ -66,20 +66,33 @@ async def ladder(badge: str, username: str = "", level: int = Query(0, ge=0, le=
     meta = await snapshot(db)
     g = meta["active"]
     uid = await player(db, username) if username else ""
-    current = await db.achievement_progress.find_one({"g": g, "player": uid}, {"levels": 1})
-    mine = (current or {}).get("levels", {}).get(key, 0)
+    mine = 0
+    if uid:
+        current = await db.achievement_progress.find_one({"g": g, "player": uid}, {"levels": 1})
+        mine = (current or {}).get("levels", {}).get(key, 0)
     tally = await db.achievement_rarity.find_one({"g": g, "badge": key})
     hist = (tally or {}).get("hist", {})
     highest = max([1, mine] + [int(n) for n, c in hist.items() if c])
     selected = min(level or mine or 1, highest)
     start = (selected - 1) // 8 * 8 + 1
     end = min(highest, start + 7)
-    dates = {
-        r["level"]: r["at"]
-        async for r in db.achievement_awards.find(
-            {"g": g, "player": uid, "badge": key, "level": {"$gte": start, "$lte": end}}, {"level": 1, "at": 1}
+    window = {"g": g, "badge": key, "level": {"$gte": start, "$lte": end}}
+    # The public list is paged by player ID. Its first page may omit the earliest award.
+    first_dates = {
+        row["_id"]: row["at"]
+        async for row in db.achievement_awards.aggregate(
+            [
+                {"$match": {**window, "player": {"$in": meta["members"]}}},
+                {"$group": {"_id": "$level", "at": {"$min": "$at"}}},
+            ]
         )
     }
+    dates = {}
+    if start <= mine:
+        dates = {
+            row["level"]: row["at"]
+            async for row in db.achievement_awards.find({**window, "player": uid}, {"level": 1, "at": 1})
+        }
     return {
         **CATALOGUE[key],
         "population": len(meta["members"]),
@@ -87,7 +100,10 @@ async def ladder(badge: str, username: str = "", level: int = Query(0, ge=0, le=
         "current": mine,
         "selected": selected,
         "highest": highest,
-        "items": [{"level": n, "holders": holders(hist, n), "at": dates.get(n)} for n in range(start, end + 1)],
+        "items": [
+            {"level": n, "holders": holders(hist, n), "at": dates.get(n), "first_at": first_dates.get(n)}
+            for n in range(start, end + 1)
+        ],
     }
 
 

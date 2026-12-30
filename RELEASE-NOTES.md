@@ -1,5 +1,9 @@
 # Release Notes
 
+## 1.7.6 — First achievement dates
+
+Each level now includes `first_at`, the earliest recorded award among all players in the public list. The player's own award time stays in `at`.
+
 ## 1.7.5 — Achievement earners
 
 Each entry in an achievement level’s player list now includes an `is_bot` flag. Clients can group humans and bots while keeping the same award dates, pagination and combined rarity.
