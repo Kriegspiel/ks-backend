@@ -42,13 +42,15 @@ Use the game code in the paths below. The web app uses its usual same-origin `/a
 | `GET /game/{code}/spectators` | Players only. Returns both choices, effective access, the shared link token once created, named requests and current viewers. |
 | `POST /game/{code}/spectators` | A player sends `{"mode":"link"}` to set their choice, or `{"request_id":"<uuid>","approve":true}` to approve a viewer. False declines or revokes. |
 | `POST /game/{code}/watch/request` | A signed-in, registered viewer requests approval. Both players must approve that request. |
-| `POST /game/{code}/watch` | Send a stable per-view UUID in `viewer` and the optional token in `link`. A successful response has status `live`, three boards, public calls, clocks and a cursor. Other statuses carry no board. |
+| `POST /game/{code}/watch` | Send a stable per-view UUID in `viewer` and the optional token in `link`. A successful response has status `live`, three boards, referee calls, clocks and a cursor. Other statuses carry no board. |
 
 The app shares `/game/{code}/watch#<token>`. Keep the token out of query strings and logs. Presenting the token cannot bypass Off or Both approve. Reuse the same link throughout the game.
 
 From 1.7.2, a registered viewer approved by both players can keep watching and reconnect without the token in any mode except Off. Returning from Link or Public to Both approve keeps those approvals. Merely watching through a link or the public listing never grants approval. Leaving Both approve cancels incomplete requests. Either player can revoke a named approval at any time. Switching either slider to Off disconnects everyone and clears all approvals for that game.
 
-From 1.7.1, a live response includes `created_at` and a chronological `moves` list in the review transcript format. Each public attempt has its own `ply`, `uci`, `answer` and `replay_fen` with all three perspectives. Pawn enquiries have no coordinates. Live replay excludes private attempts and never reads the players’ private scoresheets. Discard the entire replay when access ends. The usual player transcript and completed-game review keep their existing access rules.
+A live response includes `created_at` and a chronological `moves` list in the review transcript format. Each recorded attempt has its own `ply`, `uci`, `answer` and `replay_fen` with all three perspectives. Pawn enquiries have no coordinates.
+
+From 1.7.8, admitted spectators see rejected Wild 16 attempts immediately, including earlier attempts when joining midgame. A rejection advances the watch cursor and leaves the position and turn unchanged. The opponent receives no update for it. Neither player can access the watch feed while playing. Discard the entire replay when access ends.
 
 Send the last cursor to wait up to six seconds. On `unchanged`, keep the current cursor. On `refresh`, request a fresh snapshot without a cursor. Recheck authorization on every request and clear the displayed game on loss of access. Viewer presence expires after 15 seconds without a watch request.
 

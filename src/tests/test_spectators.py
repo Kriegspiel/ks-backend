@@ -92,17 +92,23 @@ async def test_consent_link_restrictions_and_public_projection(test_app, monkeyp
     await asyncio.sleep(0.05)
     private = await white.post(url + "/move", json={"uci": "e2e5"})
     assert private.json()["announcement"] == "ILLEGAL_MOVE"
-    assert not pending.done()
-    watched = (await guest.post(watch, json=ticket)).json()
-    assert watched.pop("clock")["white_remaining"] <= start.pop("clock")["white_remaining"]
-    assert watched == start
-    assert (await white.post(url + "/move", json={"uci": "e2e4"})).status_code == 200
     assert (await asyncio.wait_for(pending, 1)).json() == {"status": "refresh"}
-    result = await guest.post(watch, json=ticket)
-    assert result.json()["calls"][0] == {"color": "white", "messages": ["Move complete"]}
-    assert result.json()["turn"] == "black" and "e2e5" not in result.text
-    [move] = result.json()["moves"]
-    assert (move["ply"], move["uci"], move["replay_fen"]) == (1, "e2e4", result.json()["boards"])
+    watched = (await guest.post(watch, json=ticket)).json()
+    assert watched["clock"]["white_remaining"] <= start["clock"]["white_remaining"]
+    assert watched["boards"] == start["boards"] and watched["move_number"] == start["move_number"]
+    assert watched["cursor"] == "1" and watched["turn"] == "white"
+    assert watched["calls"] == [{"color": "white", "messages": ["Illegal move"]}]
+    [rejected] = watched["moves"]
+    assert rejected["ply"] == 1 and rejected["uci"] == "e2e5" and not rejected["move_done"]
+    assert rejected["answer"]["main"] == "ILLEGAL_MOVE" and rejected["replay_fen"] == start["boards"]
+    assert (await white.post(url + "/move", json={"uci": "e2e4"})).status_code == 200
+    result = await guest.post(watch, json={**ticket, "cursor": watched["cursor"]})
+    latest = result.json()
+    assert latest["calls"][1] == {"color": "white", "messages": ["Move complete"]}
+    assert latest["turn"] == "black" and latest["cursor"] == "2"
+    first, move = latest["moves"]
+    assert first == rejected
+    assert (move["ply"], move["uci"], move["replay_fen"]) == (2, "e2e4", latest["boards"])
     assert "allowed_moves" not in result.text and "scoresheet" not in result.text and link not in result.text
     assert (await white.post(controls, json={"mode": "link"})).json()["registered"] == []
     assert (await guest.get(public)).json() == []
@@ -112,7 +118,7 @@ async def test_consent_link_restrictions_and_public_projection(test_app, monkeyp
     await test_app.state.game_service._evict_cached_game(next(iter(test_app.state.game_service._cache)))
     assert (await black.get(controls)).json()["link"] == link
     assert (await white.post(controls, json={"mode": "link"})).json()["link"] == link
-    assert (await guest.post(watch, json=ticket)).json()["status"] == "live"
+    assert (await guest.post(watch, json=ticket)).json()["moves"] == latest["moves"]
     monkeypatch.setattr(spectators, "monotonic", lambda: 1e14)
     assert (await white.get(controls)).json()["guests"] == 0
     await white.post(controls, json={"mode": "public"})
@@ -303,3 +309,59 @@ async def test_live_review_includes_public_attempts_but_never_opens_player_trans
     assert (await guest.post(url + "/watch", json=viewer(cursor="5"))).json() == {"status": "off"}
     await white.post(url + "/resign")
     assert (await white.get(url + "/review")).json()["transcript"]["moves"] == latest["moves"]
+
+
+async def test_wild16_watch_matches_review_without_exposing_retries_to_either_opponent(test_app, monkeypatch):
+    white, black, url = await match(test_app)
+    guest = await player(test_app)
+    service = test_app.state.game_service
+    now = service.utcnow()
+    monkeypatch.setattr(service, "utcnow", lambda: now)
+    for seat, uci in [(white, "e2e4"), (black, "d7d5")]:
+        assert (await seat.post(url + "/move", json={"uci": uci})).json()["move_done"]
+    assert (await white.post(url + "/move", json={"uci": "e4f5"})).json()["announcement"] == "ILLEGAL_MOVE"
+    for seat in (white, black):
+        assert (await seat.post(url + "/spectators", json={"mode": "public"})).is_success
+
+    watch = url + "/watch"
+    ticket = viewer()
+    snapshot = (await guest.post(watch, json=ticket)).json()
+    assert [move["uci"] for move in snapshot["moves"]] == ["e2e4", "d7d5", "e4f5"]
+    assert snapshot["cursor"] == "3" and snapshot["turn"] == "white"
+    assert snapshot["moves"][2]["replay_fen"] == snapshot["moves"][1]["replay_fen"] == snapshot["boards"]
+
+    async def player_view(client):
+        return [(await client.get(url + path)).json() for path in ("", "/state", "/moves")]
+
+    for mover, opponent, rejected, legal in [(white, black, "e4e6", "e4d5"), (black, white, "a7a4", "g8f6")]:
+        before = await player_view(opponent)
+        user_id = (await opponent.get("/auth/session")).json()["user_id"]
+        events = await service.subscribe_game_events(game_id=url.split("/")[-1], user_id=user_id)
+        assert events.queue.get_nowait()["type"] == "connected"
+        headers = {"Idempotency-Key": str(uuid4())}
+        for _ in range(2):
+            reply = await mover.post(url + "/move", json={"uci": rejected}, headers=headers)
+            assert reply.json()["announcement"] == "ILLEGAL_MOVE"
+        assert events.queue.empty()
+        assert await player_view(opponent) == before
+        assert (await opponent.post(watch, json=ticket)).json() == {"status": "participant"}
+        retry = (await guest.post(watch, json={**ticket, "cursor": snapshot["cursor"]})).json()
+        assert retry["moves"][:-1] == snapshot["moves"]
+        assert retry["moves"][-1]["uci"] == rejected and not retry["moves"][-1]["move_done"]
+        assert retry["boards"] == snapshot["boards"] == retry["moves"][-1]["replay_fen"]
+        assert retry["turn"] == snapshot["turn"] and retry["move_number"] == snapshot["move_number"]
+        assert retry["cursor"] == str(len(snapshot["moves"]) + 1)
+        assert (await mover.post(url + "/move", json={"uci": legal})).json()["move_done"]
+        assert events.queue.get_nowait()["type"] == "game_changed" and events.queue.empty()
+        await service.unsubscribe_game_events(events)
+        snapshot = (await guest.post(watch, json=viewer())).json()
+        assert snapshot["moves"][:-1] == retry["moves"]
+        assert snapshot["moves"][-1]["uci"] == legal
+        assert rejected not in str(await player_view(opponent))
+        assert all(row["move_done"] for row in (await opponent.get(url + "/moves")).json()["moves"])
+
+    assert [move["ply"] for move in snapshot["moves"]] == list(range(1, 8))
+    assert (await black.post(url + "/spectators", json={"mode": "off"})).is_success
+    assert (await guest.post(watch, json=ticket)).json() == {"status": "off"}
+    assert (await white.post(url + "/resign")).is_success
+    assert (await white.get(url + "/review")).json()["transcript"]["moves"] == snapshot["moves"]

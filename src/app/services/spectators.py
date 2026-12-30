@@ -95,7 +95,12 @@ class Audience:
     # A short lease survives a long-poll reconnect, but not a closed tab.
     viewers: dict = field(default_factory=dict)
 
+    # Built on demand after admission. Share the replay between viewers and
+    # long polls without retaining the engine or either raw scoresheet.
+    replay: tuple[list[dict], list[dict]] | None = None
+
     def notify(self):
+        self.replay = None
         self.changed.set()
         self.changed = asyncio.Event()
 
