@@ -107,13 +107,14 @@ async def earners(badge: str, level: int, page: int = Query(1, ge=1, le=100000),
         .limit(26)
         .to_list(None)
     )
-    names = {
-        str(u["_id"]): u["username"]
-        async for u in db.users.find({"_id": {"$in": [ObjectId(r["player"]) for r in rows]}}, {"username": 1})
+    visible = rows[:25]
+    players = {
+        str(u["_id"]): {"username": u["username"], "is_bot": u.get("role") == "bot"}
+        async for u in db.users.find({"_id": {"$in": [ObjectId(r["player"]) for r in visible]}}, {"username": 1, "role": 1})
     }
     return {
         "more": len(rows) > 25,
-        "items": [{"username": names[r["player"]], "at": r["at"]} for r in rows[:25] if r["player"] in names],
+        "items": [{**players[r["player"]], "at": r["at"]} for r in visible if r["player"] in players],
     }
 
 

@@ -1,5 +1,9 @@
 # Release Notes
 
+## 1.7.5 — Achievement earners
+
+Each entry in an achievement level’s player list now includes an `is_bot` flag. Clients can group humans and bots while keeping the same award dates, pagination and combined rarity.
+
 ## 1.7.4 — Achievements
 
 Players and bots earn repeatable levels across seven categories. Completed games include both players’ awards. Profile, ladder and holder reads share a single eligible population. The archive worker credits provable historical achievements and retains their original dates.
