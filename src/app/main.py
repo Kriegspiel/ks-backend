@@ -27,6 +27,8 @@ from app.routers.bot import router as bot_router
 from app.routers.game import router as game_router
 from app.routers.tournaments import router as tournaments_router
 from app.services.tournaments import TournamentService
+from app.achievements.worker import Worker
+from app.achievements.api import router as achievements_router
 from app.routers.tutor import router as tutor_router
 from app.routers.tutor import tutor_error_handler
 from app.routers.user import router as user_router
@@ -141,6 +143,7 @@ async def lifespan(app: FastAPI):
     app.state.db = None
     app.state.db_ready = False
     app.state.tournaments = None
+    app.state.achievements = None
     app.state.game_service = None
     app.state.session_service = None
     app.state.analytics_service = None
@@ -175,6 +178,8 @@ async def lifespan(app: FastAPI):
         await app.state.game_service.start()
         if app.state.tournaments:
             await app.state.tournaments.start()
+            app.state.achievements = Worker(app.state.tournaments.db.delegate)
+            app.state.achievements.start()
         app.state.archive_turn_count_migration_task = asyncio.create_task(
             _run_archive_turn_count_migration(app),
             name="archive-turn-count-migration",
@@ -202,6 +207,8 @@ async def lifespan(app: FastAPI):
             await tutor_service.shutdown()
         if app.state.tournaments:
             await app.state.tournaments.shutdown()
+        if app.state.achievements:
+            await app.state.achievements.shutdown()
         game_service = getattr(app.state, "game_service", None)
         if game_service is not None:
             await game_service.shutdown()
@@ -269,6 +276,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         return await call_next(request)
 
     canonical_routers = (
+        achievements_router,
         tournaments_router,
         analytics_router,
         auth_router,

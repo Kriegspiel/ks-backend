@@ -1,0 +1,709 @@
+{
+  "D01": {
+    "id": "centurion",
+    "name": "Centurion",
+    "category": "Dedication",
+    "description": "Complete 100 games.",
+    "version": 1
+  },
+  "D02": {
+    "id": "seven-days",
+    "name": "Seven Days",
+    "category": "Dedication",
+    "description": "Play on all seven dates of one Monday–Sunday week.",
+    "version": 1
+  },
+  "D03": {
+    "id": "perfect-month",
+    "name": "Perfect Month",
+    "category": "Dedication",
+    "description": "Play on every date of a calendar month. Each complete month earns another level.",
+    "version": 1
+  },
+  "D04": {
+    "id": "unstoppable",
+    "name": "Unstoppable",
+    "category": "Dedication",
+    "description": "Play on every date of a calendar year, including 29 February in a leap year.",
+    "version": 1
+  },
+  "D05": {
+    "id": "on-fire",
+    "name": "On Fire",
+    "category": "Dedication",
+    "description": "Play on 30 consecutive dates. Sixty dates earn two levels. A gap resets the unfinished block.",
+    "version": 1
+  },
+  "D06": {
+    "id": "marathon",
+    "name": "Marathon",
+    "category": "Dedication",
+    "description": "Complete 100 games credited to one calendar month. A month with 250 earns two levels.",
+    "version": 1
+  },
+  "D07": {
+    "id": "double-shift",
+    "name": "Double Shift",
+    "category": "Dedication",
+    "description": "Complete ten games credited to one date. Thirty earn three levels.",
+    "version": 1
+  },
+  "D08": {
+    "id": "endurance",
+    "name": "Endurance",
+    "category": "Dedication",
+    "description": "Reach 200 successful half-moves in one game. Even 400 earns one level for that game.",
+    "version": 1
+  },
+  "D09": {
+    "id": "early-bird",
+    "name": "Early Bird",
+    "category": "Dedication",
+    "description": "Start a game at or after 05:00 and before 07:00 UTC.",
+    "version": 1
+  },
+  "D10": {
+    "id": "night-owl",
+    "name": "Night Owl",
+    "category": "Dedication",
+    "description": "Start a game at or after 00:00 and before 05:00 UTC.",
+    "version": 1
+  },
+  "D11": {
+    "id": "new-year",
+    "name": "New Year",
+    "category": "Dedication",
+    "description": "Play on 1 January. Award once per year.",
+    "version": 1
+  },
+  "D12": {
+    "id": "around-the-clock",
+    "name": "Around the Clock",
+    "category": "Dedication",
+    "description": "Start a game in each of the 24 UTC hours across any dates. Bank extra games by hour.",
+    "version": 1
+  },
+  "D13": {
+    "id": "regular",
+    "name": "Regular",
+    "category": "Dedication",
+    "description": "Play at least once in each of four consecutive calendar weeks.",
+    "version": 1
+  },
+  "D14": {
+    "id": "creature-of-habit",
+    "name": "Creature of Habit",
+    "category": "Dedication",
+    "description": "Play at least once in each of 52 consecutive calendar weeks.",
+    "version": 1
+  },
+  "V01": {
+    "id": "triumphant",
+    "name": "Triumphant",
+    "category": "Victory",
+    "description": "Win 100 games.",
+    "version": 1
+  },
+  "V02": {
+    "id": "hat-trick",
+    "name": "Hat Trick",
+    "category": "Victory",
+    "description": "Win three consecutive games.",
+    "version": 1
+  },
+  "V03": {
+    "id": "winning-streak",
+    "name": "Winning Streak",
+    "category": "Victory",
+    "description": "Win five consecutive games.",
+    "version": 1
+  },
+  "V04": {
+    "id": "invincible",
+    "name": "Invincible",
+    "category": "Victory",
+    "description": "Win ten consecutive games.",
+    "version": 1
+  },
+  "V05": {
+    "id": "first-blood",
+    "name": "First Blood",
+    "category": "Victory",
+    "description": "Make the first capture of the game and win.",
+    "version": 1
+  },
+  "V06": {
+    "id": "giant-slayer",
+    "name": "Giant Slayer",
+    "category": "Victory",
+    "description": "Beat an opponent rated at least 200 points higher.",
+    "version": 1
+  },
+  "V07": {
+    "id": "david-and-goliath",
+    "name": "David and Goliath",
+    "category": "Victory",
+    "description": "Beat an opponent rated at least 500 points higher. Also earn Giant Slayer.",
+    "version": 1
+  },
+  "V08": {
+    "id": "phoenix",
+    "name": "Phoenix",
+    "category": "Victory",
+    "description": "Lose the original queen before White’s tenth move, continue without it while the opponent retains theirs, then win. An immediate queen exchange does not qualify.",
+    "version": 1
+  },
+  "V09": {
+    "id": "against-the-odds",
+    "name": "Against the Odds",
+    "category": "Victory",
+    "description": "Win after being at least five material points behind after an own move.",
+    "version": 1
+  },
+  "V10": {
+    "id": "black-banner",
+    "name": "Black Banner",
+    "category": "Victory",
+    "description": "Win 100 games as Black.",
+    "version": 1
+  },
+  "V11": {
+    "id": "white-banner",
+    "name": "White Banner",
+    "category": "Victory",
+    "description": "Win 100 games as White.",
+    "version": 1
+  },
+  "V12": {
+    "id": "quick-work",
+    "name": "Quick Work",
+    "category": "Victory",
+    "description": "Win before White makes move 20.",
+    "version": 1
+  },
+  "V13": {
+    "id": "crowning-glory",
+    "name": "Crowning Glory",
+    "category": "Victory",
+    "description": "Win with a queen the player promoted still on the board.",
+    "version": 1
+  },
+  "V14": {
+    "id": "safe-and-sound",
+    "name": "Safe and Sound",
+    "category": "Victory",
+    "description": "Castle kingside and win.",
+    "version": 1
+  },
+  "V15": {
+    "id": "light-touch",
+    "name": "Light Touch",
+    "category": "Victory",
+    "description": "Win with only the king and one or more pawns remaining on the player’s side.",
+    "version": 1
+  },
+  "M01": {
+    "id": "foot-soldier",
+    "name": "Foot Soldier",
+    "category": "Checkmates",
+    "description": "A pawn delivers mate.",
+    "version": 1
+  },
+  "M02": {
+    "id": "knightfall",
+    "name": "Knightfall",
+    "category": "Checkmates",
+    "description": "A knight delivers mate.",
+    "version": 1
+  },
+  "M03": {
+    "id": "on-the-diagonal",
+    "name": "On the Diagonal",
+    "category": "Checkmates",
+    "description": "A bishop delivers mate.",
+    "version": 1
+  },
+  "M04": {
+    "id": "castle-keep",
+    "name": "Castle Keep",
+    "category": "Checkmates",
+    "description": "A rook delivers mate.",
+    "version": 1
+  },
+  "M05": {
+    "id": "her-majesty",
+    "name": "Her Majesty",
+    "category": "Checkmates",
+    "description": "A queen delivers mate.",
+    "version": 1
+  },
+  "M06": {
+    "id": "double-trouble",
+    "name": "Double Trouble",
+    "category": "Checkmates",
+    "description": "Deliver checkmate with double check.",
+    "version": 1
+  },
+  "M07": {
+    "id": "instant-promotion",
+    "name": "Instant Promotion",
+    "category": "Checkmates",
+    "description": "Promote on the mating move.",
+    "version": 1
+  },
+  "M08": {
+    "id": "smothered",
+    "name": "Smothered",
+    "category": "Checkmates",
+    "description": "Deliver knight mate with every adjacent on-board square occupied by the mated king’s own pieces.",
+    "version": 1
+  },
+  "M09": {
+    "id": "uncovered",
+    "name": "Uncovered",
+    "category": "Checkmates",
+    "description": "Give discovered checkmate.",
+    "version": 1
+  },
+  "M10": {
+    "id": "cornered",
+    "name": "Cornered",
+    "category": "Checkmates",
+    "description": "Mate the king on a corner square.",
+    "version": 1
+  },
+  "M11": {
+    "id": "on-the-edge",
+    "name": "On the Edge",
+    "category": "Checkmates",
+    "description": "Mate the king on any edge square, including a corner.",
+    "version": 1
+  },
+  "M12": {
+    "id": "back-rank",
+    "name": "Back Rank",
+    "category": "Checkmates",
+    "description": "Mate with a rook or queen along the opponent’s home rank while the defender’s own pieces block escape towards the centre.",
+    "version": 1
+  },
+  "M13": {
+    "id": "in-passing",
+    "name": "In Passing",
+    "category": "Checkmates",
+    "description": "Deliver mate with an en passant move.",
+    "version": 1
+  },
+  "M14": {
+    "id": "royal-entrance",
+    "name": "Royal Entrance",
+    "category": "Checkmates",
+    "description": "Deliver mate by castling on either side.",
+    "version": 1
+  },
+  "M15": {
+    "id": "without-warning",
+    "name": "Without Warning",
+    "category": "Checkmates",
+    "description": "Deliver mate with the player’s first check of the game.",
+    "version": 1
+  },
+  "S01": {
+    "id": "last-man-standing",
+    "name": "Last Man Standing",
+    "category": "Survival",
+    "description": "Draw with a bare king.",
+    "version": 1
+  },
+  "S02": {
+    "id": "still-afloat",
+    "name": "Still Afloat",
+    "category": "Survival",
+    "description": "Draw with only a king and one pawn.",
+    "version": 1
+  },
+  "S03": {
+    "id": "hold-the-line",
+    "name": "Hold the Line",
+    "category": "Survival",
+    "description": "Draw after at least 200 successful half-moves.",
+    "version": 1
+  },
+  "S04": {
+    "id": "great-escape",
+    "name": "Great Escape",
+    "category": "Survival",
+    "description": "Draw after losing the queen while the opponent retains theirs.",
+    "version": 1
+  },
+  "S05": {
+    "id": "nowhere-to-go",
+    "name": "Nowhere to Go",
+    "category": "Survival",
+    "description": "Be the stalemated player in a drawn stalemate.",
+    "version": 1
+  },
+  "S06": {
+    "id": "peace-treaty",
+    "name": "Peace Treaty",
+    "category": "Survival",
+    "description": "Draw by insufficient material. Both players earn it.",
+    "version": 1
+  },
+  "S07": {
+    "id": "under-fire",
+    "name": "Under Fire",
+    "category": "Survival",
+    "description": "Draw after receiving at least ten checks. A double check is one event.",
+    "version": 1
+  },
+  "S08": {
+    "id": "fortress",
+    "name": "Fortress",
+    "category": "Survival",
+    "description": "Draw after being at least five material points behind after an own move.",
+    "version": 1
+  },
+  "S09": {
+    "id": "against-all-odds",
+    "name": "Against All Odds",
+    "category": "Survival",
+    "description": "Draw after being at least nine material points behind after an own move. Also earn Fortress.",
+    "version": 1
+  },
+  "S10": {
+    "id": "unbroken",
+    "name": "Unbroken",
+    "category": "Survival",
+    "description": "Complete five qualifying games without a loss.",
+    "version": 1
+  },
+  "S11": {
+    "id": "immortal",
+    "name": "Immortal",
+    "category": "Survival",
+    "description": "Complete 20 qualifying games without a loss.",
+    "version": 1
+  },
+  "S12": {
+    "id": "deja-vu",
+    "name": "Déjà Vu",
+    "category": "Survival",
+    "description": "Draw a game in which the same legal position occurs at least three times, including the same side to move and applicable move rights.",
+    "version": 1
+  },
+  "S13": {
+    "id": "fifty-shades-of-grey",
+    "name": "Fifty Shades of Grey",
+    "category": "Survival",
+    "description": "Draw a game containing 100 consecutive successful half-moves without a pawn move or capture.",
+    "version": 1
+  },
+  "S14": {
+    "id": "eternity",
+    "name": "Eternity",
+    "category": "Survival",
+    "description": "Draw by reaching the actual 2,000-half-move reversible-move limit.",
+    "version": 1
+  },
+  "S15": {
+    "id": "punching-above",
+    "name": "Punching Above",
+    "category": "Survival",
+    "description": "Draw against an opponent rated at least 200 points higher.",
+    "version": 1
+  },
+  "E01": {
+    "id": "explorer",
+    "name": "Explorer",
+    "category": "Exploration",
+    "description": "Play each variant.",
+    "version": 1
+  },
+  "E02": {
+    "id": "cartographer",
+    "name": "Cartographer",
+    "category": "Exploration",
+    "description": "Play both colours in each variant.",
+    "version": 1
+  },
+  "E03": {
+    "id": "trailblazer",
+    "name": "Trailblazer",
+    "category": "Exploration",
+    "description": "Win in each variant.",
+    "version": 1
+  },
+  "E04": {
+    "id": "lift-off",
+    "name": "Lift Off",
+    "category": "Exploration",
+    "description": "Deliver checkmate in each variant.",
+    "version": 1
+  },
+  "E05": {
+    "id": "full-orbit",
+    "name": "Full Orbit",
+    "category": "Exploration",
+    "description": "Play ten games in each variant.",
+    "version": 1
+  },
+  "E06": {
+    "id": "far-horizons",
+    "name": "Far Horizons",
+    "category": "Exploration",
+    "description": "Meet an opponent for the first time in a particular variant. Each opponent–variant combination counts once.",
+    "version": 1
+  },
+  "E07": {
+    "id": "fair-winds",
+    "name": "Fair Winds",
+    "category": "Exploration",
+    "description": "Play three distinct variants on one date.",
+    "version": 1
+  },
+  "E08": {
+    "id": "out-of-sight",
+    "name": "Out of Sight",
+    "category": "Exploration",
+    "description": "Play five distinct variants in one calendar week.",
+    "version": 1
+  },
+  "E09": {
+    "id": "world-tour",
+    "name": "World Tour",
+    "category": "Exploration",
+    "description": "Play every variant in one calendar week.",
+    "version": 1
+  },
+  "E10": {
+    "id": "beacon",
+    "name": "Beacon",
+    "category": "Exploration",
+    "description": "Play every variant on one date.",
+    "version": 1
+  },
+  "E11": {
+    "id": "globetrotter",
+    "name": "Globetrotter",
+    "category": "Exploration",
+    "description": "Win in three distinct variants on one date.",
+    "version": 1
+  },
+  "E12": {
+    "id": "true-colours",
+    "name": "True Colours",
+    "category": "Exploration",
+    "description": "Win with both colours in every variant.",
+    "version": 1
+  },
+  "E13": {
+    "id": "diplomat",
+    "name": "Diplomat",
+    "category": "Exploration",
+    "description": "Draw in every variant.",
+    "version": 1
+  },
+  "E14": {
+    "id": "grand-slam",
+    "name": "Grand Slam",
+    "category": "Exploration",
+    "description": "Win in every variant on one date.",
+    "version": 1
+  },
+  "C01": {
+    "id": "open-invitation",
+    "name": "Open Invitation",
+    "category": "Community",
+    "description": "Meet a particular opponent for the first time.",
+    "version": 1
+  },
+  "C02": {
+    "id": "social-circle",
+    "name": "Social Circle",
+    "category": "Community",
+    "description": "Meet ten distinct new opponents.",
+    "version": 1
+  },
+  "C03": {
+    "id": "old-friends",
+    "name": "Old Friends",
+    "category": "Community",
+    "description": "Complete ten games against the same opponent. Repeat indefinitely for that opponent.",
+    "version": 1
+  },
+  "C04": {
+    "id": "rivals",
+    "name": "Rivals",
+    "category": "Community",
+    "description": "Exchange wins in consecutive meetings with the same opponent. Other opponents do not interrupt the pair. A draw breaks the sequence.",
+    "version": 1
+  },
+  "C05": {
+    "id": "good-sport",
+    "name": "Good Sport",
+    "category": "Community",
+    "description": "Play an immediate rematch after a draw.",
+    "version": 1
+  },
+  "C06": {
+    "id": "one-more-game",
+    "name": "One More Game",
+    "category": "Community",
+    "description": "Play an immediate rematch with colours reversed. It must be both players’ next qualifying game.",
+    "version": 1
+  },
+  "C07": {
+    "id": "both-sides",
+    "name": "Both Sides",
+    "category": "Community",
+    "description": "Play both colours against one opponent. Bank the colours separately for that pair.",
+    "version": 1
+  },
+  "C08": {
+    "id": "kindred-spirits",
+    "name": "Kindred Spirits",
+    "category": "Community",
+    "description": "Play the same opponent on five distinct dates. The dates need not be consecutive.",
+    "version": 1
+  },
+  "C09": {
+    "id": "friendly-contest",
+    "name": "Friendly Contest",
+    "category": "Community",
+    "description": "Play three games against the same opponent on one date. Award once per opponent per date.",
+    "version": 1
+  },
+  "C10": {
+    "id": "familiar-faces",
+    "name": "Familiar Faces",
+    "category": "Community",
+    "description": "Play four distinct variants against the same opponent.",
+    "version": 1
+  },
+  "C11": {
+    "id": "long-friendship",
+    "name": "Long Friendship",
+    "category": "Community",
+    "description": "Play the same opponent in 12 consecutive calendar months. A missing month breaks the unfinished run.",
+    "version": 1
+  },
+  "C12": {
+    "id": "round-table",
+    "name": "Round Table",
+    "category": "Community",
+    "description": "Play five distinct opponents on one date.",
+    "version": 1
+  },
+  "C13": {
+    "id": "travel-companions",
+    "name": "Travel Companions",
+    "category": "Community",
+    "description": "Play every variant against the same opponent. Use the expanding variant set.",
+    "version": 1
+  },
+  "C14": {
+    "id": "honours-even",
+    "name": "Honours Even",
+    "category": "Community",
+    "description": "Record a win, loss and draw against the same opponent in any order.",
+    "version": 1
+  },
+  "K01": {
+    "id": "clairvoyant",
+    "name": "Clairvoyant",
+    "category": "Kriegspiel Mastery",
+    "description": "Make 50 consecutive first-attempt moves in one game.",
+    "version": 1
+  },
+  "K02": {
+    "id": "clear-path",
+    "name": "Clear Path",
+    "category": "Kriegspiel Mastery",
+    "description": "Make 20 consecutive first-attempt moves in one game.",
+    "version": 1
+  },
+  "K03": {
+    "id": "master-of-directions",
+    "name": "Master of Directions",
+    "category": "Kriegspiel Mastery",
+    "description": "Deliver all six check types in one game — rank, file, long diagonal, short diagonal, knight and double. A double check fills only its own slot.",
+    "version": 1
+  },
+  "K04": {
+    "id": "echo-location",
+    "name": "Echo Location",
+    "category": "Kriegspiel Mastery",
+    "description": "Capture the checking piece in reply to check.",
+    "version": 1
+  },
+  "K05": {
+    "id": "bullseye",
+    "name": "Bullseye",
+    "category": "Kriegspiel Mastery",
+    "description": "Capture on the first move attempt of a turn.",
+    "version": 1
+  },
+  "K06": {
+    "id": "dinner-for-two",
+    "name": "Dinner for Two",
+    "category": "Kriegspiel Mastery",
+    "description": "Fork the opposing king and queen with a knight.",
+    "version": 1
+  },
+  "K07": {
+    "id": "double-vision",
+    "name": "Double Vision",
+    "category": "Kriegspiel Mastery",
+    "description": "Deliver double check.",
+    "version": 1
+  },
+  "K08": {
+    "id": "changing-guard",
+    "name": "Changing Guard",
+    "category": "Kriegspiel Mastery",
+    "description": "Castle queenside on the first move attempt of a turn.",
+    "version": 1
+  },
+  "K09": {
+    "id": "passing-through",
+    "name": "Passing Through",
+    "category": "Kriegspiel Mastery",
+    "description": "Capture en passant.",
+    "version": 1
+  },
+  "K10": {
+    "id": "good-question",
+    "name": "Good Question",
+    "category": "Kriegspiel Mastery",
+    "description": "Ask a pawn question and immediately make a successful pawn capture on the next attempt.",
+    "version": 1
+  },
+  "K11": {
+    "id": "understudy",
+    "name": "Understudy",
+    "category": "Kriegspiel Mastery",
+    "description": "Promote to a rook, bishop or knight.",
+    "version": 1
+  },
+  "K12": {
+    "id": "perfect-sight",
+    "name": "Perfect Sight",
+    "category": "Kriegspiel Mastery",
+    "description": "Win with at least ten successful moves of one’s own and no failed move attempts.",
+    "version": 1
+  },
+  "K13": {
+    "id": "return-fire",
+    "name": "Return Fire",
+    "category": "Kriegspiel Mastery",
+    "description": "Escape check while giving check.",
+    "version": 1
+  },
+  "K14": {
+    "id": "special-delivery",
+    "name": "Special Delivery",
+    "category": "Kriegspiel Mastery",
+    "description": "Give check with a CrazyKrieg reserve drop.",
+    "version": 1
+  }
+}

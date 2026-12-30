@@ -1311,6 +1311,12 @@ class GameService:
                 code="ARCHIVE_WRITE_MISMATCH",
                 message="Completed game archive write did not match the live game document",
             )
+        if self.tournaments:
+            await self.tournaments.db.achievement_jobs.update_one(
+                {"_id": archive_doc["_id"]},
+                {"$setOnInsert": {"at": archive_doc["updated_at"], "status": "pending", "live": True}},
+                upsert=True, session=session,
+            )
         await self._delete_completed_live_game_document(game_id=archive_doc["_id"], session=session)
         from app.services.user_service import UserService
 
