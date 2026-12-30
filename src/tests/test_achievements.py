@@ -398,6 +398,33 @@ async def test_publication_and_permissions(db, motor, monkeypatch):
 
 
 @pytest.mark.integration
+async def test_earners_expose_only_bot_flag_with_current_name_and_award_date_across_pages(db, motor):
+    users = [{"_id": ObjectId(), "username": f"player{i}", "role": "user"} for i in range(26)]
+    users[0].update(role="admin", username="looks_like_a_bot")
+    users[1]["role"] = users[-1]["role"] = "bot"
+    db.users.insert_many(users)
+    members = [str(u["_id"]) for u in users]
+    generation = ObjectId()
+    db.achievement_jobs.update_one(store.META, {"$set": {"active": generation, "members": members}})
+    db.achievement_awards.insert_many(
+        [{"g": generation, "badge": r.IDS["double-trouble"], "level": 1, "player": uid, "at": START} for uid in members]
+    )
+
+    first = await api.earners("double-trouble", 1, 1)
+    assert first["more"] and len(first["items"]) == 25
+    at = START.replace(tzinfo=None)
+    assert first["items"][:3] == [
+        {"username": "looks_like_a_bot", "is_bot": False, "at": at},
+        {"username": "player1", "is_bot": True, "at": at},
+        {"username": "player2", "is_bot": False, "at": at},
+    ]
+    assert await api.earners("double-trouble", 1, 2) == {
+        "more": False,
+        "items": [{"username": "player25", "is_bot": True, "at": at}],
+    }
+
+
+@pytest.mark.integration
 async def test_live_replay_and_transaction_rollback(db, motor):
     db.users.insert_many([{"_id": ObjectId(uid), "username": r.COLORS[i], "role": "user"} for i, uid in enumerate(IDS)])
     store.backfill(db, Event())
