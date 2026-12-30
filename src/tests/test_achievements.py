@@ -385,10 +385,12 @@ async def test_publication_and_permissions(db, motor, monkeypatch):
     store.sync_members(db)
     store.sync_members(db)
     assert (await api.profile("newname"))["population"] == 2
-    assert (await api.earners("her-majesty", 1, 1))["items"][0]["username"] == "newname"
+    earner = (await api.earners("her-majesty", 1, 1))["items"][0]
+    assert (earner["username"], earner["game_code"]) == ("newname", g["game_code"])
     ladder = await api.ladder("her-majesty", "newname", 800)
     assert ladder["current"] == ladder["selected"] == ladder["items"][0]["holders"] == 1
     assert ladder["items"][0]["at"] == g["updated_at"].replace(tzinfo=None)
+    assert ladder["items"][0]["game_code"] == g["game_code"]
     with pytest.raises(HTTPException):
         await api.earners("her-majesty", 1, 1, "expired")
     db.users.delete_many({})
@@ -428,17 +430,17 @@ async def test_ladder_first_dates_use_all_public_earners_and_preserve_personal_d
     )
     day = START.replace(tzinfo=None)
     public = await api.ladder("double-trouble", "", 0)
-    assert public["items"][0] == {"level": 1, "holders": 26, "at": None, "first_at": day + timedelta(days=1)}
+    assert public["items"][0] == {"level": 1, "holders": 26, "at": None, "game_code": None, "first_at": day + timedelta(days=1)}
     assert public["items"][-1]["first_at"] == day + timedelta(days=4)
     personal = await api.ladder("double-trouble", "player0", 0)
     assert personal["items"][0] == {**public["items"][0], "at": day + timedelta(days=2)}
     assert personal["items"][-1] == public["items"][-1]
     last = await api.ladder("double-trouble", "player0", 9)
-    assert last["items"] == [{"level": 9, "holders": 1, "at": None, "first_at": day + timedelta(days=7)}]
+    assert last["items"] == [{"level": 9, "holders": 1, "at": None, "game_code": None, "first_at": day + timedelta(days=7)}]
 
 
 @pytest.mark.integration
-async def test_earners_expose_only_bot_flag_with_current_name_and_award_date_across_pages(db, motor):
+async def test_review_codes_follow_each_public_award_across_players_levels_and_pages(db, motor):
     users = [{"_id": ObjectId(), "username": f"player{i}", "role": "user"} for i in range(26)]
     users[0].update(role="admin", username="looks_like_a_bot")
     users[1]["role"] = users[-1]["role"] = "bot"
@@ -446,22 +448,36 @@ async def test_earners_expose_only_bot_flag_with_current_name_and_award_date_acr
     members = [str(u["_id"]) for u in users]
     generation = ObjectId()
     db.achievement_jobs.update_one(store.META, {"$set": {"active": generation, "members": members}})
-    db.achievement_awards.insert_many(
-        [{"g": generation, "badge": r.IDS["double-trouble"], "level": 1, "player": uid, "at": START} for uid in members]
-    )
+    key = r.IDS["double-trouble"]
+    db.achievement_progress.insert_one({"g": generation, "player": members[1], "levels": {key: 2}})
+    # Same timestamp for every award, including two levels earned by the same player.
+    games = [archive(code=code) for code in ("HUMAN1", "ROBOT1", "ROBOT2", "PAGE02", "LIVE01")]
+    games[-1]["state"] = "active"
+    db.game_archives.insert_many(games)
+    sources = {0: games[0], 1: games[1], 2: games[-1], 25: games[3]}
+    awards = [
+        dict(g=generation, badge=key, level=1, player=uid, at=START, game=sources[i]["_id"] if i in sources else ObjectId())
+        for i, uid in enumerate(members)
+    ]
+    db.achievement_awards.insert_many(awards + [dict(awards[1], level=2, game=games[2]["_id"])])
 
     first = await api.earners("double-trouble", 1, 1)
     assert first["more"] and len(first["items"]) == 25
     at = START.replace(tzinfo=None)
-    assert first["items"][:3] == [
-        {"username": "looks_like_a_bot", "is_bot": False, "at": at},
-        {"username": "player1", "is_bot": True, "at": at},
-        {"username": "player2", "is_bot": False, "at": at},
+    assert first["items"][:4] == [
+        {"username": "looks_like_a_bot", "is_bot": False, "at": at, "game_code": "HUMAN1"},
+        {"username": "player1", "is_bot": True, "at": at, "game_code": "ROBOT1"},
+        {"username": "player2", "is_bot": False, "at": at, "game_code": None},
+        {"username": "player3", "is_bot": False, "at": at, "game_code": None},
     ]
     assert await api.earners("double-trouble", 1, 2) == {
         "more": False,
-        "items": [{"username": "player25", "is_bot": True, "at": at}],
+        "items": [{"username": "player25", "is_bot": True, "at": at, "game_code": "PAGE02"}],
     }
+    second = await api.earners("double-trouble", 2, 1)
+    assert second["items"] == [{"username": "player1", "is_bot": True, "at": at, "game_code": "ROBOT2"}]
+    personal = await api.ladder("double-trouble", "player1", 0)
+    assert [row["game_code"] for row in personal["items"]] == ["ROBOT1", "ROBOT2"]
 
 
 @pytest.mark.integration
