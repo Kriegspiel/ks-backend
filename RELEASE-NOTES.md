@@ -1,5 +1,9 @@
 # Release Notes
 
+## 1.7.7 — Achievement game reviews
+
+Personal level dates and each entry in a level’s player list now include the public `game_code` of the completed game that earned the award. The code is null when there is no review to open.
+
 ## 1.7.6 — First achievement dates
 
 Each level now includes `first_at`, the earliest recorded award among all players in the public list. The player's own award time stays in `at`.

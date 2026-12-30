@@ -40,6 +40,15 @@ def identify(badge):
     return IDS[badge]
 
 
+async def award_dates(db, awards, key):
+    """Pair each date with its receipt's public review code in one archive read."""
+    if not awards:
+        return {}
+    query = {"_id": {"$in": [a["game"] for a in awards if "game" in a]}, "state": "completed"}
+    codes = {g["_id"]: g.get("game_code") async for g in db.game_archives.find(query, {"game_code": 1})}
+    return {a[key]: {"at": a["at"], "game_code": codes.get(a.get("game"))} for a in awards}
+
+
 @router.get("/achievements")
 async def catalogue():
     return list(CATALOGUE.values())
@@ -89,10 +98,8 @@ async def ladder(badge: str, username: str = "", level: int = Query(0, ge=0, le=
     }
     dates = {}
     if start <= mine:
-        dates = {
-            row["level"]: row["at"]
-            async for row in db.achievement_awards.find({**window, "player": uid}, {"level": 1, "at": 1})
-        }
+        awards = await db.achievement_awards.find({**window, "player": uid}, {"level": 1, "at": 1, "game": 1}).to_list(None)
+        dates = await award_dates(db, awards, "level")
     return {
         **CATALOGUE[key],
         "population": len(meta["members"]),
@@ -101,7 +108,12 @@ async def ladder(badge: str, username: str = "", level: int = Query(0, ge=0, le=
         "selected": selected,
         "highest": highest,
         "items": [
-            {"level": n, "holders": holders(hist, n), "at": dates.get(n), "first_at": first_dates.get(n)}
+            {
+                "level": n,
+                "holders": holders(hist, n),
+                "first_at": first_dates.get(n),
+                **dates.get(n, {"at": None, "game_code": None}),
+            }
             for n in range(start, end + 1)
         ],
     }
@@ -116,7 +128,8 @@ async def earners(badge: str, level: int, page: int = Query(1, ge=1, le=100000),
         raise HTTPException(409, "Reload this level after recalculation")
     rows = (
         await db.achievement_awards.find(
-            {"g": meta["active"], "badge": key, "level": level, "player": {"$in": meta["members"]}}, {"player": 1, "at": 1}
+            {"g": meta["active"], "badge": key, "level": level, "player": {"$in": meta["members"]}},
+            {"player": 1, "at": 1, "game": 1},
         )
         .sort("player", 1)
         .skip((page - 1) * 25)
@@ -124,13 +137,14 @@ async def earners(badge: str, level: int, page: int = Query(1, ge=1, le=100000),
         .to_list(None)
     )
     visible = rows[:25]
+    dates = await award_dates(db, visible, "player")
     players = {
         str(u["_id"]): {"username": u["username"], "is_bot": u.get("role") == "bot"}
         async for u in db.users.find({"_id": {"$in": [ObjectId(r["player"]) for r in visible]}}, {"username": 1, "role": 1})
     }
     return {
         "more": len(rows) > 25,
-        "items": [{**players[r["player"]], "at": r["at"]} for r in visible if r["player"] in players],
+        "items": [{**players[uid], **date} for uid, date in dates.items() if uid in players],
     }
 
 
