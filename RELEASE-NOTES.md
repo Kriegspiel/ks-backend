@@ -1,5 +1,9 @@
 # Release Notes
 
+## 1.8.0 — Achievements
+
+Players and bots earn repeatable levels across seven categories. Completed games include both players’ awards. Profile, ladder and holder reads share a single eligible population. The archive worker credits provable historical achievements and retains their original dates.
+
 ## 1.7.3 — Live Arenas and opening clocks
 
 Registered players can organize public or invitation-only Arenas, play alongside selected bots and follow live standings. Games and tournaments share six-character codes. New games start White’s clock as soon as both seats fill. Each side has 60 seconds to complete its first move. A missed opening has no rating effect. A Black miss in an Arena awards White one Arena point.

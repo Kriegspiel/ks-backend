@@ -20,6 +20,7 @@ from app.llm_bot_policy import (
 )
 from app.models.tournament import MIN_BOTS, Pairing
 from app.services import arena
+from app.achievements.worker import capture
 from app.services.bot_service import BotService, CATALOG_HIDDEN_BOT_USERNAMES
 from app.services.code_generator import generate_game_code
 from app.services.engine_adapter import create_new_game, serialize_game_state
@@ -505,6 +506,7 @@ class TournamentService:
                 **self.games._shared_update_timestamps(event["rule_variant"], at),
                 time_control=self.games._clock.seated(at, event["minutes"]),
             )
+            await capture(self.db, game, at, session)
             pair.update(started=at, game_code=game["game_code"])
             await self.db.games.insert_one(game, session=session)
             await self.save(event, session)
@@ -538,20 +540,24 @@ class TournamentService:
 
     async def insert_ordinary(self, doc):
         key = ("create", *(p["user_id"] for p in (doc["white"], doc["black"]) if p))
-        return await self.ordinary(
-            doc, key, lambda: reserve(self.db, doc, "game", lambda s: self.db.games.insert_one(doc, session=s))
-        )
+
+        async def insert(s):
+            if doc["state"] == "active":
+                await capture(self.db, doc, self.now(), s)
+            return await self.db.games.insert_one(doc, session=s)
+
+        return await self.ordinary(doc, key, lambda: reserve(self.db, doc, "game", insert))
 
     async def join_ordinary(self, query, update, **kwargs):
         doc = update["$set"]
         key = ("join", query["_id"], doc["white"]["user_id"], doc["black"]["user_id"])
 
-        async def join():
-            result = await self.games._checkpoints.find_one_and_update(
-                {**query, "expires_at": {"$gt": self.now()}}, update, **kwargs
-            )
+        async def join(s):
+            at = self.now()
+            await capture(self.db, doc, at, s)
+            result = await self.db.games.find_one_and_update({**query, "expires_at": {"$gt": at}}, update, session=s, **kwargs)
             if result:
-                await self.db.play_codes.update_one({"owner": query["_id"]}, {"$unset": {"check": 1}})
+                await self.db.play_codes.update_one({"owner": query["_id"]}, {"$unset": {"check": 1}}, session=s)
             return result
 
-        return await self.ordinary(doc, key, join)
+        return await self.ordinary(doc, key, lambda: transact(self.db, join))

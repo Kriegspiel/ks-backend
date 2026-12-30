@@ -61,6 +61,7 @@ class GameDocument(BaseModel):
     def from_mongo(cls, doc: dict[str, Any]) -> "GameDocument":
         payload = dict(doc)
         payload.pop("tournament_id",None)
+        payload.pop("achievement_start", None)
         payload.pop("play_checkpoint", None)
         payload.pop("spectators", None)
         payload.pop("action_receipts", None)
