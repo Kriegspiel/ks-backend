@@ -506,3 +506,22 @@ def test_claim_race_and_retry_diagnostics(db, monkeypatch):
     db.achievement_jobs.update_one(job, {"$set": {"until": START}})
     assert store.consume(db)
     assert "failure" not in db.achievement_jobs.find_one({"_id": job["_id"]})
+
+
+@pytest.mark.integration
+async def test_controlled_accounts_keep_history_outside_rarity(db, motor, monkeypatch):
+    assert len(store.CONTROLLED) == 39
+    monkeypatch.setattr(store, "CONTROLLED", {store.sha256(IDS[0].encode()).hexdigest()})
+    db.users.insert_many([{"_id": ObjectId(uid), "username": r.COLORS[i], "role": "user"} for i, uid in enumerate(IDS)])
+    db.game_archives.insert_one(archive())
+    store.backfill(db, Event())
+    assert (await api.profile("white"))["population"] == 1
+    enqueue(db, archive(at=START + 4 * ONE))
+    assert store.consume(db)
+    db.users.update_one({"username": "white"}, {"$set": {"username": "changed"}})
+    for force in [False, True]:
+        store.sync_members(db, force)
+        assert db.achievement_jobs.find_one(store.META)["members"] == [IDS[1]]
+        ladder = await api.ladder("her-majesty", "changed", 0)
+        assert ladder["current"] == 2 and ladder["items"][0]["holders"] == 0
+        assert (await api.earners("her-majesty", 1, 1))["items"] == []

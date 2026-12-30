@@ -4,6 +4,7 @@ from collections import Counter, defaultdict
 from datetime import datetime, UTC, timedelta
 from hashlib import sha256
 from itertools import batched
+from pathlib import Path
 from bson import BSON, ObjectId
 from pymongo import UpdateOne
 from pymongo.read_concern import ReadConcern
@@ -32,12 +33,20 @@ def indexes(db):
     db.achievement_jobs.update_one(META, {"$setOnInsert": {"epoch": 0, "members": []}}, upsert=True)
 
 
+# Exact controlled identity registry. Names and account roles can change over time.
+CONTROLLED = frozenset(Path(__file__).with_name("controlled.txt").read_text().splitlines())
+
+
+def eligible(uid, role):
+    return role in ("user", "admin", "bot") and sha256(uid.encode()).hexdigest() not in CONTROLLED
+
+
 def accounts(db):
     roles = {
         str(row["_id"]): row.get("role", "user")
         for row in db.users.find({"role": {"$in": ["user", "admin", "bot"]}}, {"role": 1})
     }
-    return set(roles), {k for k, v in roles.items() if v == "bot"}
+    return {uid for uid, role in roles.items() if eligible(uid, role)}, {k for k, v in roles.items() if v == "bot"}
 
 
 def distribution(players, members):
@@ -219,7 +228,7 @@ def complete(db, job, f, session):
     }
     before = distribution(players, members.intersection(players))
     awards, _ = apply_game(f, players, pairs, {uid for uid in ids if roles.get(uid) == "bot"})
-    members.update(uid for uid in ids if roles.get(uid) in ("user", "admin", "bot"))
+    members.update(uid for uid in ids if eligible(uid, roles.get(uid)))
     after = distribution(players, members.intersection(players))
     for uid, p in players.items():
         db.achievement_progress.replace_one({"g": g, "player": uid}, document(g, uid, p), upsert=True, session=session)
