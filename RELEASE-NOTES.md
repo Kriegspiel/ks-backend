@@ -1,12 +1,10 @@
 # Release Notes
 
-## 1.8.1 — Rarity population
-
-Known browser-test accounts retain their game records and achievement history. Rarity counts exclude these accounts, including after a name change.
-
-## 1.8.0 — Achievements
+## 1.7.4 — Achievements
 
 Players and bots earn repeatable levels across seven categories. Completed games include both players’ awards. Profile, ladder and holder reads share a single eligible population. The archive worker credits provable historical achievements and retains their original dates.
+
+Known browser-test accounts retain their game records and achievement history. Rarity counts exclude these accounts, including after a name change.
 
 ## 1.7.3 — Live Arenas and opening clocks
 
